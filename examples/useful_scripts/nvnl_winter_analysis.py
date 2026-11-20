@@ -41,6 +41,16 @@ def main():
                                 iteration=args.iter, beta=args.beta)
     if mbo.sigma.shape != (mbo.ir.nts, *mbo.fock.shape):
         parser.error("Self-energy dimensions do not match the IR grid and full k mesh")
+    # Equal array sizes do not imply the same imaginary-time nodes. Dyson
+    # and continuation use the IR nodes even when k is interpolated.
+    tau_mesh = mbo.ir.tau_mesh
+    mesh_to_check = [(mbo.sigma_tau_mesh, "Self-energy")]
+    if not args.wannier:
+        mesh_to_check.append((mbo.gtau_mesh, "Green's function"))
+    for mesh, name in mesh_to_check:
+        if mesh is not None and (mesh.shape != tau_mesh.shape
+                                 or not np.allclose(mesh, tau_mesh, rtol=1e-10, atol=1e-10)):
+            parser.error(f"{name} time nodes do not match the IR grid. Check --ir_file and --beta.")
 
     if args.wannier:
         with h5py.File(args.input) as f:
@@ -58,7 +68,7 @@ def main():
         start = time.time()
         kwargs = dict(dim=cell.dimension, nk_list=mbo.nk_list)
         fock = winter.interpolate(mbo.fock, mbo.kmesh, band_kpts, hermi=True, **kwargs)
-        sigma = winter.interpolate(mbo.sigma, mbo.kmesh, band_kpts, **kwargs)
+        sigma = winter.interpolate(mbo.sigma, mbo.kmesh, band_kpts, tau_mesh=tau_mesh, **kwargs)
         # Orthogonalized Green input already has a metric in its stored
         # gauge. AO input requires the direct overlap on the band path.
         if stored_basis not in ("none", b"none"):

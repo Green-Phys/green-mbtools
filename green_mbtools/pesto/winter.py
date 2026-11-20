@@ -5,12 +5,37 @@ import numpy as np
 from . import dyson, ft
 
 
+def _on_tau_mesh(obj_tk, tau_mesh, tau_mesh_inter):
+    tau = np.asarray(tau_mesh, dtype=float)
+    if (obj_tk.ndim < 4 or tau.shape != (obj_tk.shape[0],) or not len(tau)
+            or not np.isfinite(tau).all() or np.any(np.diff(tau) <= 0)):
+        raise ValueError('tau_mesh must be finite, strictly increasing, and match axis 0')
+    if tau_mesh_inter is None:
+        return obj_tk
+
+    target = np.asarray(tau_mesh_inter, dtype=float)
+    if (target.ndim != 1 or not len(target) or not np.isfinite(target).all()
+            or np.any(target < tau[0]) or np.any(target > tau[-1])):
+        raise ValueError('tau_mesh_inter must be a finite vector within tau_mesh')
+    if len(tau) == 1:
+        return np.broadcast_to(obj_tk, (len(target), *obj_tk.shape[1:]))
+
+    # Work inside the sampled interval. In imaginary time, the values
+    # at 0+ and beta- are distinct even when the mesh includes both ends.
+    right = np.clip(np.searchsorted(tau, target, side='right'), 1, len(tau) - 1)
+    left = right - 1
+    fraction = (target - tau[left]) / (tau[right] - tau[left])
+    fraction = fraction.reshape((-1,) + (1,) * (obj_tk.ndim - 1))
+    return (1 - fraction) * obj_tk[left] + fraction * obj_tk[right]
+
+
 def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None,
-                *, scheme='legacy', lattice=None, centers=None):
+                *, scheme='legacy', lattice=None, centers=None, tau_mesh=None,
+                tau_mesh_inter=None):
     """Wannier-interpolate matrices with shape (..., nk, nao, nao).
 
-    The leading spin and optional time axes are preserved. Both meshes
-    are in fractional reciprocal coordinates. Supply nk_list for a full
+    Momentum interpolation acts independently at each spin and time.
+    Both k meshes are in fractional reciprocal coordinates. Supply nk_list for a full
     uniform mesh with independent axis sizes. Without it the legacy mode
     infers a cubic or square mesh from dim.
 
@@ -21,8 +46,17 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
 
     Set hermi for Hermitian quantities. This symmetrizes the result on
     the final two axes.
+
+    For time-dependent data, tau_mesh describes axis 0. If tau_mesh_inter
+    is supplied, linearly resample along that axis within the source
+    interval before interpolating k. By default the time samples are
+    preserved. Time interpolation is separate from the IR transforms.
     """
     obj_k = np.asarray(obj_k)
+    if tau_mesh is not None or tau_mesh_inter is not None:
+        if tau_mesh is None:
+            raise ValueError('tau_mesh_inter requires the source tau_mesh')
+        obj_k = _on_tau_mesh(obj_k, tau_mesh, tau_mesh_inter)
     nk, nao, _ = obj_k.shape[-3:]
     flat = obj_k.reshape(-1, nk, nao, nao)
     if scheme == 'ws':
@@ -56,9 +90,18 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
     return result.reshape(*obj_k.shape[:-3], len(kpts_inter), nao, nao)
 
 
-def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None):
-    """Compatibility wrapper for time-dependent tensors. Use interpolate directly."""
-    return interpolate(obj_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list)
+def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False,
+                          nk_list=None, *, scheme='legacy', lattice=None, centers=None,
+                          tau_mesh=None, tau_mesh_inter=None):
+    """Interpolate (tau, spin, k, orbital, orbital) data.
+
+    Each time and spin slice uses the same k interpolation kernel. The
+    result has shape (ntau, nspin, nk_target, norb, norb), with ntau taken
+    from tau_mesh_inter when resampling time. See interpolate for options.
+    """
+    return interpolate(obj_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                       scheme=scheme, lattice=lattice, centers=centers,
+                       tau_mesh=tau_mesh, tau_mesh_inter=tau_mesh_inter)
 
 
 def _ws_phases(kpts, origin, rmesh, nk, lattice, displacement, dim):
@@ -174,12 +217,6 @@ def interpolate_G(
         raise ValueError(
             "Wannier interpolation only supports 3D and 2D systems."
         )
-    nts = ir.nts
-
-    if Sigma_tk is not None:
-        assert nts == Sigma_tk.shape[0], \
-            "Number of imaginary time points mismatches."
-
     if Sk is not None:
         print("Interpolating overlap...")
         Sk_int = interpolate(Sk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list)
@@ -192,7 +229,8 @@ def interpolate_G(
     if Sigma_tk is not None:
         print("Interpolating self-energy...")
         Sigma_tk_int = interpolate(
-            Sigma_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list
+            Sigma_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list,
+            tau_mesh=ir.tau_mesh,
         )
     else:
         Sigma_tk_int = None
