@@ -5,63 +5,54 @@ import numpy as np
 from . import dyson, ft
 
 
-def _on_tau_mesh(obj_tk, tau_mesh, tau_mesh_inter):
-    tau = np.asarray(tau_mesh, dtype=float)
-    if (obj_tk.ndim < 4 or tau.shape != (obj_tk.shape[0],) or not len(tau)
-            or not np.isfinite(tau).all() or np.any(np.diff(tau) <= 0)):
-        raise ValueError('tau_mesh must be finite, strictly increasing, and match axis 0')
-    if tau_mesh_inter is None:
-        return obj_tk
-
-    target = np.asarray(tau_mesh_inter, dtype=float)
-    if (target.ndim != 1 or not len(target) or not np.isfinite(target).all()
-            or np.any(target < tau[0]) or np.any(target > tau[-1])):
-        raise ValueError('tau_mesh_inter must be a finite vector within tau_mesh')
-    if len(tau) == 1:
-        return np.broadcast_to(obj_tk, (len(target), *obj_tk.shape[1:]))
-
-    # Work inside the sampled interval. In imaginary time, the values
-    # at 0+ and beta- are distinct even when the mesh includes both ends.
-    right = np.clip(np.searchsorted(tau, target, side='right'), 1, len(tau) - 1)
-    left = right - 1
-    fraction = (target - tau[left]) / (tau[right] - tau[left])
-    fraction = fraction.reshape((-1,) + (1,) * (obj_tk.ndim - 1))
-    return (1 - fraction) * obj_tk[left] + fraction * obj_tk[right]
-
-
 def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None,
-                *, scheme='legacy', lattice=None, centers=None, tau_mesh=None,
-                tau_mesh_inter=None):
-    """Wannier-interpolate matrices with shape (..., nk, nao, nao).
+                *, scheme='legacy', lattice=None, centers=None):
+    """Interpolate static (spin, k, orbital, orbital) matrices in k.
 
-    Momentum interpolation acts independently at each spin and time.
-    Both k meshes are in fractional reciprocal coordinates. Supply nk_list for a full
-    uniform mesh with independent axis sizes. Without it the legacy mode
-    infers a cubic or square mesh from dim.
+    Spin-independent input may omit the spin axis. Both meshes use
+    fractional reciprocal coordinates. Supply nk_list for a full uniform
+    mesh with independent axis sizes. Without it, legacy mode infers a
+    cubic or square mesh from dim.
 
     The WS scheme uses lattice vectors (rows) and Cartesian orbital
-    centers in the same units. The first dim axes are periodic. Inputs
-    must already be in the desired interpolation gauge. For Fock matrices
-    in a nonorthogonal basis, use pesto.orth for the metric transforms.
-
-    Set hermi for Hermitian quantities. This symmetrizes the result on
-    the final two axes.
-
-    For time-dependent data, tau_mesh describes axis 0. If tau_mesh_inter
-    is supplied, linearly resample along that axis within the source
-    interval before interpolating k. By default the time samples are
-    preserved. Time interpolation is separate from the IR transforms.
+    centers in the same units. The first dim axes are periodic. Supply
+    matrices in the intended interpolation gauge, using pesto.orth for
+    metric transformations when required. Set hermi to symmetrize the
+    interpolated matrices on the orbital axes.
     """
     obj_k = np.asarray(obj_k)
-    if tau_mesh is not None or tau_mesh_inter is not None:
-        if tau_mesh is None:
-            raise ValueError('tau_mesh_inter requires the source tau_mesh')
-        obj_k = _on_tau_mesh(obj_k, tau_mesh, tau_mesh_inter)
-    nk, nao, _ = obj_k.shape[-3:]
-    flat = obj_k.reshape(-1, nk, nao, nao)
+    if obj_k.ndim not in (3, 4):
+        raise ValueError('Expected static matrices. Use interpolate_tk_object for time-dependent data.')
+    spinless = obj_k.ndim == 3
+    batches = obj_k[None] if spinless else obj_k
+    result = _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                            scheme, lattice, centers)
+    return result[0] if spinless else result
+
+
+def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False,
+                          nk_list=None, *, scheme='legacy', lattice=None, centers=None):
+    """Interpolate in k for each time and spin of (nt, ns, nk, norb, norb).
+
+    The output retains all nt time samples in the input order and has
+    shape (nt, ns, nk_target, norb, norb).
+    """
+    obj_tk = np.asarray(obj_tk)
+    nt, ns, nk, norb, _ = obj_tk.shape
+    # The legacy loop visits spin inside time. Batch in the same order so
+    # all slices share one set of Fourier phases, then restore the axes.
+    batches = obj_tk.reshape(nt * ns, nk, norb, norb)
+    result = _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                            scheme, lattice, centers)
+    return result.reshape(nt, ns, len(kpts_inter), norb, norb)
+
+
+def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                   scheme, lattice, centers):
+    nk = batches.shape[1]
     if scheme == 'ws':
-        result = wigner_seitz_interpolate(flat, kmesh, kpts_inter, nk_list,
-                                         lattice, centers, dim=dim)
+        result = wigner_seitz_interpolate(batches, kmesh, kpts_inter, nk_list,
+                                          lattice, centers, dim=dim)
     elif scheme == 'legacy':
         if nk_list is None:
             if dim not in (2, 3):
@@ -71,7 +62,7 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
         rmesh = ft.construct_rmesh(*nk_list)
         _, frk = ft.compute_fourier_coefficients(kmesh, rmesh)
         weights = np.ones(nk)
-        real = [ft.k_to_real(frk, block, weights) for block in flat]
+        real = [ft.k_to_real(frk, block, weights) for block in batches]
         if debug:
             center = np.where(np.all(rmesh == 0, axis=1))[0][0]
             for i in range(nk_list[0]):
@@ -87,21 +78,7 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
         if scheme == 'legacy' or debug:
             print('The largest Hermitization error = ', np.max(np.abs(symmetrized - result)))
         result = symmetrized
-    return result.reshape(*obj_k.shape[:-3], len(kpts_inter), nao, nao)
-
-
-def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False,
-                          nk_list=None, *, scheme='legacy', lattice=None, centers=None,
-                          tau_mesh=None, tau_mesh_inter=None):
-    """Interpolate (tau, spin, k, orbital, orbital) data.
-
-    Each time and spin slice uses the same k interpolation kernel. The
-    result has shape (ntau, nspin, nk_target, norb, norb), with ntau taken
-    from tau_mesh_inter when resampling time. See interpolate for options.
-    """
-    return interpolate(obj_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list,
-                       scheme=scheme, lattice=lattice, centers=centers,
-                       tau_mesh=tau_mesh, tau_mesh_inter=tau_mesh_inter)
+    return result
 
 
 def _ws_phases(kpts, origin, rmesh, nk, lattice, displacement, dim):
@@ -227,10 +204,11 @@ def interpolate_G(
     Fk_int = interpolate(Fk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list)
     # FIXME Too memory demanding and too slow as well.
     if Sigma_tk is not None:
+        if Sigma_tk.shape[0] != ir.nts:
+            raise ValueError("Number of imaginary-time samples does not match the IR grid")
         print("Interpolating self-energy...")
-        Sigma_tk_int = interpolate(
-            Sigma_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list,
-            tau_mesh=ir.tau_mesh,
+        Sigma_tk_int = interpolate_tk_object(
+            Sigma_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list
         )
     else:
         Sigma_tk_int = None

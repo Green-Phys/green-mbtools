@@ -494,12 +494,8 @@ def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False, *,
         sigma_inf = read_matrix(step["Sigma1"], 4)
         sigma_tau = read_matrix(step["Selfenergy/data"], 5)
         gtau = read_matrix(step["G_tau/data"], 5) if "G_tau/data" in step else None
-        sigma_tau_mesh = step["Selfenergy/mesh"][()] if "Selfenergy/mesh" in step else None
-        gtau_mesh = step["G_tau/mesh"][()] if gtau is not None and "G_tau/mesh" in step else None
         if beta is None:
-            if sigma_tau_mesh is None:
-                raise ValueError('Supply beta when the checkpoint has no Selfenergy/mesh')
-            beta = sigma_tau_mesh[-1]
+            beta = step["Selfenergy/mesh"][-1]
         mu = step["mu"][()]
 
     with h5py.File(input_path, 'r') as f:
@@ -532,6 +528,4 @@ def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False, *,
                      ir_file=ir_file, legacy_ir=legacy_ir)
     result.nk_list = nk_list
     result.iteration = iteration
-    result.sigma_tau_mesh = sigma_tau_mesh
-    result.gtau_mesh = gtau_mesh
     return result

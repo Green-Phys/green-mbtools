@@ -98,17 +98,17 @@ def test_dynamic_interpolation_uses_the_same_kernel():
     matrices = np.arange(16).reshape(2, 1, 2, 2, 2).astype(complex)
     kwargs = dict(nk_list=[2, 1, 1])
     expected = np.array([interpolate(block, mesh, target, **kwargs) for block in matrices])
-    np.testing.assert_allclose(interpolate(matrices, mesh, target, **kwargs), expected)
     np.testing.assert_allclose(interpolate_tk_object(matrices, mesh, target, **kwargs), expected)
+    with pytest.raises(ValueError, match='Use interpolate_tk_object'):
+        interpolate(matrices, mesh, target, **kwargs)
 
 
 @pytest.mark.parametrize('scheme', ['legacy', 'ws'])
-def test_dynamic_interpolation_resamples_tau_and_k_independently(scheme):
+def test_dynamic_interpolation_preserves_time_and_spin(scheme):
     mesh = np.zeros((4, 3))
     mesh[:, 0] = np.arange(4) / 4
     target = np.array([[0.1, 0, 0], [0.44, 0, 0]])
-    tau = np.array([0.0, 0.2, 0.9, 1.0])
-    target_tau = np.array([0.0, 0.1, 0.55, 0.95, 1.0])
+    amplitudes = np.array([0.0, 0.2, 0.9, 0.1, 1.0])
 
     def matrices(times, points):
         time = times[:, None, None]
@@ -120,22 +120,13 @@ def test_dynamic_interpolation_resamples_tau_and_k_independently(scheme):
         result[..., 1, 0] = time * spin * phase.conj()
         return result
 
-    source = matrices(tau, mesh)
+    source = matrices(amplitudes, mesh)
     kwargs = dict(nk_list=[4, 1, 1], dim=1, scheme=scheme,
-                  lattice=np.eye(3), centers=np.zeros((2, 3)), tau_mesh=tau)
-    np.testing.assert_allclose(interpolate_tk_object(source, mesh, target, **kwargs),
-                               matrices(tau, target), atol=1e-13, rtol=0)
-    expected = matrices(target_tau, target)
-    for method in (interpolate_tk_object, interpolate):
-        result = method(source, mesh, target, tau_mesh_inter=target_tau, **kwargs)
-        assert result.shape == (5, 2, 2, 2, 2)
-        np.testing.assert_allclose(result, expected, atol=1e-13, rtol=0)
-
-
-def test_time_coordinates_must_describe_the_time_axis():
-    gamma = np.zeros((1, 3))
-    data = np.ones((2, 1, 1, 1, 1))
-    with pytest.raises(ValueError, match='match axis 0'):
-        interpolate_tk_object(data, gamma, gamma, tau_mesh=[0, 0.5, 1])
-    with pytest.raises(ValueError, match='within tau_mesh'):
-        interpolate_tk_object(data, gamma, gamma, tau_mesh=[0, 1], tau_mesh_inter=[1.1])
+                  lattice=np.eye(3), centers=np.zeros((2, 3)))
+    expected = matrices(amplitudes, target)
+    result = interpolate_tk_object(source, mesh, target, **kwargs)
+    assert result.shape == (5, 2, 2, 2, 2)
+    np.testing.assert_allclose(result, expected, atol=1e-13, rtol=0)
+    hermitian = (expected + expected.swapaxes(-1, -2).conj()) / 2
+    np.testing.assert_allclose(interpolate_tk_object(source, mesh, target, hermi=True, **kwargs),
+                               hermitian, atol=1e-13, rtol=0)
