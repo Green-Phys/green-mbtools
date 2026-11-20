@@ -494,44 +494,44 @@ def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False, *,
         sigma_inf = read_matrix(step["Sigma1"], 4)
         sigma_tau = read_matrix(step["Selfenergy/data"], 5)
         gtau = read_matrix(step["G_tau/data"], 5) if "G_tau/data" in step else None
+        sigma_tau_mesh = step["Selfenergy/mesh"][()] if "Selfenergy/mesh" in step else None
+        gtau_mesh = step["G_tau/mesh"][()] if gtau is not None and "G_tau/mesh" in step else None
         if beta is None:
-            beta = step["Selfenergy/mesh"][-1]
+            if sigma_tau_mesh is None:
+                raise ValueError('Supply beta when the checkpoint has no Selfenergy/mesh')
+            beta = sigma_tau_mesh[-1]
         mu = step["mu"][()]
 
     with h5py.File(input_path, 'r') as f:
         require_input_version(f.attrs.get("__green_version__"))
-        S = f['HF/S-k'][()]
-        H0 = f['HF/H-k'][()]
+        overlap = read_matrix(f["HF/S-k"], 4)
+        core = read_matrix(f["HF/H-k"], 4)
+        symmetry = f["symmetry/k"]
+        mesh = symmetry["mesh_scaled"][()]
+        nk_list = symmetry["nk_list"][()] if "nk_list" in symmetry else None
+        ibz2bz = symmetry["ibz2bz"][()]
+        bz2ibz = symmetry["bz2ibz"][()]
+        conjugate = symmetry["tr_conj"][()]
+        rotation = symmetry["k_sym_transform_ao"][()] if "k_sym_transform_ao" in symmetry else None
 
-        ibz2bz = f["symmetry/k/ibz2bz"][()]
-        index = f["symmetry/k/bz2ibz"][()]
-        conj_list = f["symmetry/k/tr_conj"][()]
-        k_sym_trans = f["symmetry/k/k_sym_transform_ao"][()]
-        nao = f["params/nao"][()]
-        nso = f["params/nso"][()]
-        ns = f['params/ns'][()]
-        nk_list = f["symmetry/k/nk_list"][()] if "symmetry/k/nk_list" in f else None
-        # fractional full-BZ k-mesh, needed for Wannier interpolation
-        kmesh = f["symmetry/k/mesh_scaled"][()] if "symmetry/k/mesh_scaled" in f else None
+    def full_bz(matrix, axis):
+        # The same symmetry rotations apply to both ordinary and spinor
+        # matrices. Keep the stored representation in its original basis.
+        if rotation is not None and matrix.shape[axis] == len(ibz2bz):
+            return to_full_bz(matrix, conjugate, ibz2bz, bz2ibz, axis, rotation)
+        if matrix.shape[axis] == len(bz2ibz):
+            return matrix
+        if rotation is None:
+            raise ValueError("Reduced k-point data require k_sym_transform_ao in input.h5")
+        raise ValueError("Checkpoint k-point count matches neither the full nor reduced mesh")
 
-    """
-    All k-dependent matrices should lie on a full Monkhorst-Pack grid.
-    k_sym_transform_ao is nso x nso for X2C (double-group spinor rotation),
-    so to_full_bz applies U_k @ X @ U_k† correctly for both X2C and non-X2C.
-    """
-    Sigma1 = to_full_bz(Sigma1r, conj_list, ibz2bz, index, 1, k_sym_trans)
-    Sigma = to_full_bz(Sigmar, conj_list, ibz2bz, index, 2, k_sym_trans)
-    G = to_full_bz(Gr, conj_list, ibz2bz, index, 2, k_sym_trans)
-    F = H0 + Sigma1
-
-    """
-    Results from correlated methods
-    """
-
-    # Standard way to initialize
-    mb = MB_post(
-        fock=F, sigma=Sigma, mu=mu, gtau=G, S=S, kmesh=kmesh, beta=beta,
-        ir_file=ir_file, legacy_ir=legacy_ir
-    )
-    mb.nk_list = nk_list
-    return mb
+    fock = core + full_bz(sigma_inf, 1)
+    result = MB_post(fock=fock, sigma=full_bz(sigma_tau, 2), mu=mu,
+                     gtau=full_bz(gtau, 2) if gtau is not None else None,
+                     S=np.broadcast_to(overlap, fock.shape), kmesh=mesh, beta=beta,
+                     ir_file=ir_file, legacy_ir=legacy_ir)
+    result.nk_list = nk_list
+    result.iteration = iteration
+    result.sigma_tau_mesh = sigma_tau_mesh
+    result.gtau_mesh = gtau_mesh
+    return result
