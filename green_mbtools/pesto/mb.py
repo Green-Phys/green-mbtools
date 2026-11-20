@@ -1,6 +1,4 @@
-from functools import reduce
 import numpy as np
-import scipy.linalg as LA
 from green_mbtools.version import require_input_version
 
 from . import spectral as spec
@@ -246,19 +244,7 @@ class MB_post(object):
         )
 
     def eigh_canonical(self, F, S, thr=1e-7):
-        # S: m*m, x =: m*n, xFx: n*n, c: n*n, e: n, xc: m*n
-        ns, nk, nao = F.shape[0:3]
-        eigs = np.zeros((ns, nk, nao))
-        vecs = np.zeros((ns, nk, nao, nao), dtype=complex)
-        for s in range(ns):
-            for k in range(nk):
-                x = orth.canonical_matrices(S[s, k], thr, 'f')
-                xFx = reduce(np.dot, (x.T.conj(), F[s, k], x))
-                e, c = LA.eigh(xFx)
-                c = np.dot(x, c)
-                eigs[s, k, :] = e * 1.0
-                vecs[s, k, :, :] = c * 1.0
-        return eigs, vecs
+        return orth.molecular_orbitals(F, S, thr=thr)
 
     def get_mo(self, canonical=False, thr=1e-7):
         """Compute molecular orbital energy by solving the generalized eigenvalue problem FC=SCE
@@ -484,71 +470,62 @@ def to_full_bz(X, conj_list, ibz2bz, bz2ibz, k_ind, k_sym_trans):
     return Y
 
 
-def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False):
-    """Automatically reads the input and sim files, and initializes
-    a MB_post object for post processing of GREEN data.
+def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False, *,
+                       iteration=-1, beta=None):
+    """Load a Green GW, GF2 or SEET checkpoint into MB_post.
 
-    Parameters
-    ----------
-    sim_path : string
-        results or sim file from the GREEN calculation
-    input_path : string
-        input file used in the GREEN calculation
-    ir_file : string
-        IR-grid file used in the GREEN calculation
-    legacy_ir : bool, optional
-        Toggle old format IR-grid file, by default False
-
-    Returns
-    -------
-    MB_post instance
-        object that contains information about the input and simulation,
-        and allows further post processing such as wannier interpolation,
-        analytic cotninuation, orthogonalization, etc.
+    Read the selected iteration (the last one by default) and its saved
+    imaginary-time grid. If G_tau was not saved, MB_post evaluates it
+    from the static and dynamic self-energy through its usual Dyson path.
     """
+
     import h5py
-    f = h5py.File(sim_path, 'r')
-    it = f["iter"][()]
-    Sigma1r = f["iter"+str(it)+"/Sigma1"][()].view(complex)
-    Sigmar = f["iter"+str(it)+"/Selfenergy/data"][()].view(complex)
-    Gr = f["iter"+str(it)+"/G_tau/data"][()].view(complex)
-    tau_mesh = f["iter"+str(it)+"/G_tau/mesh"][()]
-    beta = tau_mesh[-1]
-    mu = f["iter"+str(it)+"/mu"][()]
-    f.close()
+
+    def read_matrix(dataset, ndim):
+        value = dataset[()]
+        if value.ndim == ndim + 1 and value.shape[-1] == 2 and value.dtype == np.float64:
+            return value.view(np.complex128)[..., 0]
+        return value
+
+    with h5py.File(sim_path, 'r') as f:
+        if iteration == -1:
+            iteration = int(f["iter"][()])
+        step = f[f"iter{iteration}"]
+        sigma_inf = read_matrix(step["Sigma1"], 4)
+        sigma_tau = read_matrix(step["Selfenergy/data"], 5)
+        gtau = read_matrix(step["G_tau/data"], 5) if "G_tau/data" in step else None
+        if beta is None:
+            beta = step["Selfenergy/mesh"][-1]
+        mu = step["mu"][()]
 
     with h5py.File(input_path, 'r') as f:
         require_input_version(f.attrs.get("__green_version__"))
-        S = f['HF/S-k'][()]
-        H0 = f['HF/H-k'][()]
+        overlap = read_matrix(f["HF/S-k"], 4)
+        core = read_matrix(f["HF/H-k"], 4)
+        symmetry = f["symmetry/k"]
+        mesh = symmetry["mesh_scaled"][()]
+        nk_list = symmetry["nk_list"][()] if "nk_list" in symmetry else None
+        ibz2bz = symmetry["ibz2bz"][()]
+        bz2ibz = symmetry["bz2ibz"][()]
+        conjugate = symmetry["tr_conj"][()]
+        rotation = symmetry["k_sym_transform_ao"][()] if "k_sym_transform_ao" in symmetry else None
 
-        ibz2bz = f["symmetry/k/ibz2bz"][()]
-        index = f["symmetry/k/bz2ibz"][()]
-        conj_list = f["symmetry/k/tr_conj"][()]
-        k_sym_trans = f["symmetry/k/k_sym_transform_ao"][()]
-        nao = f["params/nao"][()]
-        nso = f["params/nso"][()]
-        ns = f['params/ns'][()]
-        nk_list = f["symmetry/k/nk_list"][()] if "symmetry/k/nk_list" in f else None
+    def full_bz(matrix, axis):
+        # The same symmetry rotations apply to both ordinary and spinor
+        # matrices. Keep the stored representation in its original basis.
+        if rotation is not None and matrix.shape[axis] == len(ibz2bz):
+            return to_full_bz(matrix, conjugate, ibz2bz, bz2ibz, axis, rotation)
+        if matrix.shape[axis] == len(bz2ibz):
+            return matrix
+        if rotation is None:
+            raise ValueError("Reduced k-point data require k_sym_transform_ao in input.h5")
+        raise ValueError("Checkpoint k-point count matches neither the full nor reduced mesh")
 
-    """
-    All k-dependent matrices should lie on a full Monkhorst-Pack grid.
-    k_sym_transform_ao is nso x nso for X2C (double-group spinor rotation),
-    so to_full_bz applies U_k @ X @ U_k† correctly for both X2C and non-X2C.
-    """
-    Sigma1 = to_full_bz(Sigma1r, conj_list, ibz2bz, index, 1, k_sym_trans)
-    Sigma = to_full_bz(Sigmar, conj_list, ibz2bz, index, 2, k_sym_trans)
-    G = to_full_bz(Gr, conj_list, ibz2bz, index, 2, k_sym_trans)
-    F = H0 + Sigma1
-
-    """
-    Results from correlated methods
-    """
-
-    # Standard way to initialize
-    mb = MB_post(
-        fock=F, sigma=Sigma, mu=mu, gtau=G, S=S, beta=beta, ir_file=ir_file,
-        legacy_ir=legacy_ir
-    )
-    mb.nk_list = nk_list
-    return mb
+    fock = core + full_bz(sigma_inf, 1)
+    result = MB_post(fock=fock, sigma=full_bz(sigma_tau, 2), mu=mu,
+                     gtau=full_bz(gtau, 2) if gtau is not None else None,
+                     S=np.broadcast_to(overlap, fock.shape), kmesh=mesh, beta=beta,
+                     ir_file=ir_file, legacy_ir=legacy_ir)
+    result.nk_list = nk_list
+    result.iteration = iteration
+    return result

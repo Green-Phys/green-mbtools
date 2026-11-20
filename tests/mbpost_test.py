@@ -1,4 +1,4 @@
-from green_mbtools.pesto import mb
+from green_mbtools.pesto import dyson, mb, orth
 import numpy as np
 import pytest
 import h5py
@@ -74,6 +74,34 @@ def test_to_full_bz(data_path):
     assert np.max(np.abs(Gk_ibz - Gr)) < 1e-10
 
     return
+
+
+def test_canonical_mo_transforms_use_the_correct_metric():
+    overlap = np.array([[[[1.2, 0.1j], [-0.1j, 0.8]]]])
+    fock = np.array([[[[-0.5, 0.15], [0.15, 0.7]]]], dtype=complex)
+    energy, coefficients = orth.molecular_orbitals(fock, overlap)
+    np.testing.assert_allclose(orth.congruence(overlap, coefficients), np.eye(2)[None, None], atol=1e-13)
+    np.testing.assert_allclose(orth.mo_orth(fock, overlap, coefficients),
+                               energy[..., None] * np.eye(2), atol=1e-13)
+    green = np.linalg.inv((0.3 + 0.2j) * overlap - fock)[None]
+    expected = (1 / (0.3 + 0.2j - energy))[..., None] * np.eye(2)
+    np.testing.assert_allclose(orth.mo_orth(green, overlap, coefficients, type='g'),
+                               expected[None], atol=1e-13)
+
+
+def test_gw_self_energy_only_checkpoint(data_path, tmp_path):
+    data_dir = pytest.test_data_dir
+    sim = tmp_path / 'sim.h5'
+    with h5py.File(data_dir + '/H2_GW/sim.h5') as source, h5py.File(sim, 'w') as output:
+        iteration = int(source['iter'][()])
+        step = f'iter{iteration}'
+        source.copy(step, output)
+        del output[f'{step}/G_tau']
+    loaded = mb.initialize_MB_post(sim, data_dir + '/H2_GW/input.h5',
+                                   data_dir + '/ir_grid/1e4.h5', iteration=iteration)
+    assert loaded.iteration == iteration
+    expected = dyson.solve_dyson(loaded.fock, loaded.S, loaded.sigma, loaded.mu, loaded.ir)
+    np.testing.assert_allclose(loaded.gtau, expected)
 
 
 def test_mulliken(mbo):

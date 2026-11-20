@@ -41,26 +41,22 @@ parser.add_argument("--input", type=str, default="input.h5", help="Input file us
 parser.add_argument("--out", type=str, default='fock_bands.h5', help="Name for output file (should be .h5 format).")
 parser.add_argument("--x2c", type=int, default=0, help="level of x2c approximation: 0=none, 1=sfx2c1e, 2=x2c1e.")
 parser.add_argument("--interpolation", choices=("legacy", "ws"), default="legacy",
-                    help="Rectangular interpolation or orbital-center Wigner–Seitz interpolation")
-parser.add_argument("--basis", choices=("ao", "sao"),
-                    help="Basis for legacy interpolation (default: ao)")
+                    help="Rectangular interpolation or orbital-center Wigner-Seitz interpolation")
 parser.add_argument("--gauge", choices=("lowdin", "cholesky"),
                     help="WS interpolation gauge (default: lowdin)")
-parser.add_argument("--output-basis", choices=("ao", "orthogonal"),
-                    help="WS path matrix basis (default: ao)")
+parser.add_argument("--output-basis", choices=("ao", "orthogonal", "mo"),
+                    help="WS path matrix basis: AO, interpolation gauge, or canonical MOs (default: ao)")
 parser.add_argument("--drop-ao", action="append", default=[], metavar="LABEL",
                     help='Exclude a spatial AO from the fixed WS basis, e.g. "0 Sm 6s"')
 parser.add_argument("--overlap-cutoff", type=float, default=1e-6,
                     help="Minimum WS overlap eigenvalue on the mesh and path (default: 1e-6)")
 args = parser.parse_args()
 use_ws = args.interpolation == "ws"
-if use_ws and args.basis is not None:
-    parser.error("--basis applies to legacy interpolation. For WS use --gauge or --output-basis.")
 if not use_ws and (args.gauge or args.output_basis or args.drop_ao):
     parser.error("--gauge, --output-basis and --drop-ao require --interpolation ws")
 
 #
-# First perform Wannier interpolation, then Nevanlinna to get the bands
+# Interpolate the Fock matrix and diagonalize it on the band path.
 #
 
 # Parameters in the calculation
@@ -84,6 +80,22 @@ def read_matrix(dataset):
     return matrix
 
 
+def checked_hermitian(matrix, name):
+    residual = np.max(np.abs(matrix - orth.adjoint(matrix)))
+    if not np.isfinite(residual) or residual > 1e-4:
+        parser.error(f'{name} are not Hermitian (maximum residual {residual:.6g})')
+    return (matrix + orth.adjoint(matrix)) / 2
+
+
+def checked_overlap(matrix, name):
+    matrix = checked_hermitian(matrix, name)
+    minimum = np.linalg.eigvalsh(matrix)[..., 0].min()
+    if minimum <= args.overlap_cutoff:
+        parser.error(f'{name} have minimum eigenvalue {minimum:.6g} at or below '
+                     f'{args.overlap_cutoff:.6g}. Choose a fixed retained subspace with --drop-ao.')
+    return matrix
+
+
 print("Reading input file")
 with h5py.File(input_path, 'r') as f:
     cell = f["Cell"][()]
@@ -91,7 +103,7 @@ with h5py.File(input_path, 'r') as f:
     kmesh_scaled = f["/symmetry/k/mesh_scaled"][()]
     nk_list = f["/symmetry/k/nk_list"][()]
     Fk = read_matrix(f["HF/Fock-k"])
-    if use_ws or args.basis == 'sao':
+    if use_ws:
         Sk = read_matrix(f["HF/S-k"])
 
 # Pyscf object to generate k points
@@ -133,10 +145,25 @@ Sk_int = np.asarray(kmf.get_ovlp(mycell, band_kpts_abs))
 if use_ws:
     gauge = args.gauge or 'lowdin'
     output_basis = args.output_basis or 'ao'
+    if not np.isfinite(args.overlap_cutoff) or args.overlap_cutoff <= 0:
+        parser.error('--overlap-cutoff must be positive and finite')
+    dim = mycell.dimension
+    lattice = mycell.lattice_vectors()
+    if (dim not in (1, 2, 3) or nk_list.shape != (3,) or np.any(nk_list < 1)
+            or not np.array_equal(nk_list, np.rint(nk_list)) or np.any(nk_list[dim:] != 1)
+            or kmesh_scaled.shape != (np.prod(nk_list), 3) or not np.isfinite(kmesh_scaled).all()
+            or not np.isfinite(band_kpts).all() or np.linalg.matrix_rank(lattice) != 3
+            or not np.allclose(kmesh_scaled[:, dim:], 0) or not np.allclose(band_kpts[:, dim:], 0)):
+        parser.error('WS requires a full uniform k mesh and a path along periodic axes')
+    grid = (kmesh_scaled - kmesh_scaled[0]) * nk_list
+    points = np.rint(grid).astype(int)
+    if (not np.allclose(grid, points, rtol=0, atol=1e-8)
+            or len(np.unique(points % nk_list, axis=0)) != len(kmesh_scaled)):
+        parser.error('WS requires a complete uniform k mesh with unique points')
     labels_ao = [' '.join(label.split()) for label in mycell.ao_labels()]
     nao_spatial = len(labels_ao)
     expected = 2 * nao_spatial if x2c == 2 else nao_spatial
-    if Fk.ndim != 4 or Fk.shape[-2:] != (expected, expected):
+    if Fk.ndim != 4 or Fk.shape[1:] != (len(kmesh_scaled), expected, expected):
         parser.error('Fock dimensions do not match the AO basis. Check --x2c.')
     source_metric = np.asarray(kmf.get_ovlp(mycell, kmesh_abs[:1]))[0]
     if not np.allclose(Sk[..., 0, :, :], source_metric, rtol=0, atol=1e-8):
@@ -156,24 +183,32 @@ if use_ws:
         # exclusions to both components to keep one span at every k point.
         retained = np.r_[retained, retained + nao_spatial]
     centers = mycell.atom_coords()[[label[0] for label in mycell.ao_labels(fmt=False)]]
-    Fk_int, metric = winter.interpolate_fock(
-        Fk[..., retained[:, None], retained], Sk[..., retained[:, None], retained],
-        kmesh_scaled, band_kpts, nk_list=nk_list, lattice=mycell.lattice_vectors(),
-        centers=centers[retained % nao_spatial],
-        target_overlap=Sk_int[..., retained[:, None], retained],
-        gauge=gauge, output_basis=output_basis, overlap_cutoff=args.overlap_cutoff,
-        dim=mycell.dimension, debug=debug,
-    )
+    source_overlap = checked_overlap(Sk[..., retained[:, None], retained], 'Source overlap matrices')
+    target_overlap = checked_overlap(Sk_int[..., retained[:, None], retained], 'Target overlap matrices')
+    source_fock = checked_hermitian(Fk[..., retained[:, None], retained], 'Source Fock matrices')
+    # Interpolate in a localized, fixed gauge. The requested output basis
+    # is applied at the path points after interpolation.
+    standard = orth.orthogonalize_operator(source_fock, orth.metric_factor(source_overlap, gauge))
+    Fk_int = winter.interpolate(standard, kmesh_scaled, band_kpts, dim=dim,
+                                debug=debug, nk_list=nk_list, scheme='ws',
+                                lattice=lattice, centers=centers[retained % nao_spatial])
+    Fk_int = checked_hermitian(Fk_int, 'WS-interpolated Fock matrices')
+    metric = None
+    if output_basis in ('ao', 'mo'):
+        Fk_int = orth.congruence(Fk_int, orth.metric_factor(target_overlap, gauge))
+        metric = np.broadcast_to(target_overlap, Fk_int.shape)
+    if output_basis == 'mo':
+        _, mo_coeff = orth.molecular_orbitals(Fk_int, metric)
+        Fk_int = orth.mo_orth(Fk_int, metric, mo_coeff)
+        metric = None
     print(f'WS interpolation: {gauge} gauge, {output_basis} output, '
           f'{len(retained)} of {expected} orbitals retained')
     # Store a metric in the same basis as the saved path Fock matrix.
     Sk_int = np.broadcast_to(np.eye(len(retained)), Fk_int.shape) if metric is None else metric
 else:
-    if args.basis == 'sao':
-        Fk = orth.sao_orth(Fk, np.broadcast_to(Sk, Fk.shape), type='f')
     Fk_int = winter.interpolate(Fk, kmesh_scaled, band_kpts, nk_list=nk_list,
                                 hermi=True, debug=debug)
-    metric = None if args.basis == 'sao' else np.broadcast_to(Sk_int, Fk_int.shape)
+    metric = np.broadcast_to(Sk_int, Fk_int.shape)
 
 # Solve the generalized eigenvalue problems
 ns, nk_int, nao = Fk_int.shape[:3]
@@ -195,6 +230,8 @@ f["S-k"] = Sk_int
 if use_ws:
     f["Fock-k"] = Fk_int
     f["retained_ao_indices"] = retained
+    if output_basis == 'mo':
+        f["mo_coeff"] = mo_coeff
     f.attrs["interpolation"] = "ws"
     f.attrs["interpolation_gauge"] = gauge
     f.attrs["output_basis"] = output_basis
