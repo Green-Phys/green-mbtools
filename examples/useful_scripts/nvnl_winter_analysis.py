@@ -1,238 +1,122 @@
-import h5py
-import time
+"""Interpolate and continue Green GW, GF2, or SEET spectra."""
+
 import argparse
+from pathlib import Path
+import time
+
+import h5py
 import numpy as np
-from ase.dft.kpoints import bandpath
-# sc_special_points, get_bandpath
+from ase.cell import Cell
 from pyscf.pbc import gto, dft
-from green_mbtools.pesto import mb, orth, winter, dyson, analyt_cont, spectral
+from green_mbtools.pesto import mb, orth, winter, dyson
 
 
 def main():
-    #
-    # Input data for Wannier interpolation and analytic continuation
-    #
-    
-    # Default parameters
-    parser = argparse.ArgumentParser(
-        description="Wannier interpolaotion and Nevanlinna analytic continuation"
-    )
-    parser.add_argument("--x2c", type=int, default=0, help="Level of relativity")
-    parser.add_argument("--beta", type=float, default=100, help="Inverse temperature")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--x2c", type=int, choices=(0, 1, 2), default=0, help="Level of relativity")
+    parser.add_argument("--beta", type=float, help="Inverse temperature (default: saved simulation grid)")
     parser.add_argument("--eta", type=float, default=0.001, help="Broadening")
-    parser.add_argument("--wannier", type=int, default=1, help="Toggle Wannier interpolation")
-    parser.add_argument("--celltype", type=str, default="cubic", help="Type of lattice: cubic, diamond, etc.")
-    parser.add_argument(
-        "--bandpath", type=str, nargs="+", default=["L", "G", "X", "K", "G"],
-        help="High symmetry path for the band structure, e.g. L G X K G"
-    )
+    parser.add_argument("--wannier", type=int, choices=(0, 1), default=1, help="Toggle Wannier interpolation")
+    parser.add_argument("--celltype", type=str, default="cubic", help="Deprecated. Use the saved cell geometry.")
+    parser.add_argument("--bandpath", nargs="+", default=["L", "G", "X", "K", "G"],
+                        help="Compact ASE path or space-separated labels")
     parser.add_argument("--bandpts", type=int, default=50, help="Number of k-points used in the band path")
-    parser.add_argument("--input", type=str, default="input.h5", help="Input file used in GW calculation")
-    parser.add_argument("--sim", type=str, default="sim.h5", help="Output of UGF2 code, i.e., sim.h5")
-    parser.add_argument(
-        "--iter", type=int, default=-1, help="Iteration number of the scGW cycle to use for continuation"
-    )
-    parser.add_argument(
-        "--ir_file", type=str, default=None, help="HDF5 file that contains information about the IR grid."
-    )
-    parser.add_argument(
-        "--out", type=str, default='winter_out.h5', help="Name for output file (should be .h5 format)"
-    )
-    parser.add_argument("--orth", type=str, default='sao', help="Choice of orthonormal basis (sao or co)")
-    parser.add_argument("--mo_range", type=int, nargs=2, default=[0, -1], help="MO range for analytic continuation")
+    parser.add_argument("--input", default="input.h5", help="Green mean-field input file")
+    parser.add_argument("--sim", default="sim.h5", help="Green GW, GF2 or SEET simulation checkpoint")
+    parser.add_argument("--method", choices=("gw", "gf2", "seet"),
+                        help="Record the calculation method in the output")
+    parser.add_argument("--iter", type=int, default=-1, help="Iteration for continuation (default: last)")
+    parser.add_argument("--ir_file", required=True, help="HDF5 file containing the IR grid")
+    parser.add_argument("--legacy-ir", action="store_true", help="Read the legacy IR grid format")
+    parser.add_argument("--out", type=Path, default=Path("winter_out.h5"), help="Output HDF5")
+    parser.add_argument("--orth", choices=("sao", "co", "mo"), default="sao",
+                        help="Symmetric Löwdin, canonical Löwdin, or canonical MOs")
+    parser.add_argument("--mo_range", type=int, nargs=2, default=[0, -1],
+                        help="MO index slice for analytic continuation")
     args = parser.parse_args()
-    
-    #
-    # First perform Wannier interpolation, then Nevanlinna to get the bands
-    #
-    
-    # Parameters in the calculation
-    T_inv = args.beta
-    wannier = args.wannier
-    bandpath_str = args.bandpath  # clean up spaces
-    bandpts = args.bandpts
-    input_path = args.input
-    sim_path = args.sim
-    it = args.iter
-    ir_file = args.ir_file
-    output = args.out
-    orth_ao = args.orth
-    
-    
-    #
-    # Read Input
-    #
-    
-    print("Reading input file")
-    f = h5py.File(input_path, 'r')
-    cell = f["Cell"][()]
-    kmesh_abs = f["/symmetry/k/mesh"][()]
-    kmesh_scaled = f["/symmetry/k/mesh_scaled"][()]
-    ibz2bz = f["/symmetry/k/ibz2bz"][()]
-    bz2ibz = f["/symmetry/k/bz2ibz"][()]
-    tr_conj = f["/symmetry/k/tr_conj"][()]
-    k_sym_trans = f["/symmetry/k/k_sym_transform_ao"][()]
-    Sk = f['HF/S-k'][()]
-    Hk = f['HF/H-k'][()]
-    f.close()
-    
-    # Pyscf object to generate k points
-    mycell = gto.loads(cell)
-    
-    # Use ase to generate the kpath
-    a_vecs = np.genfromtxt(mycell.a.replace(',', ' ').splitlines(), dtype=float)
-    path = bandpath(bandpath_str, a_vecs, npoints=bandpts)
-    band_kpts = path.kpts
-    kpath, sp_points, labels = path.get_linear_kpoint_axis()
-    
-    # ASE will give scaled band_kpts. We need to transform them to absolute values
-    # using mycell.get_abs_kpts
-    band_kpts_abs = mycell.get_abs_kpts(band_kpts)
-    
-    print("Reading sim file")
-    f = h5py.File(sim_path, 'r')
-    if it == -1:
-        it = f["iter"][()]
-    rGk = f["iter" + str(it) + "/G_tau/data"][()]
-    rSigma_inf = f["iter" + str(it) + "/Sigma1"][()]
-    rSigmak = f["iter" + str(it) + "/Selfenergy/data"][()]
-    mu = f["iter"+str(it)+"/mu"][()]
-    f.close()
-    print("Sigmak shape: ", rSigmak.shape)
-    
-    print("Transfrom quantities to full BZ")
-    if args.x2c:
-        Sigma_inf_k = mb.to_full_bz_TRsym(rSigma_inf, tr_conj, ibz2bz, bz2ibz, 1)
-        G_tk = mb.to_full_bz_TRsym(rGk, tr_conj, ibz2bz, bz2ibz, 2)
-        Sigma_tk = mb.to_full_bz_TRsym(rSigmak, tr_conj, ibz2bz, bz2ibz, 2)
-    else:
-        Sigma_inf_k = mb.to_full_bz(rSigma_inf, tr_conj, ibz2bz, bz2ibz, 1, k_sym_trans)
-        G_tk = mb.to_full_bz(rGk, tr_conj, ibz2bz, bz2ibz, 2, k_sym_trans)
-        Sigma_tk = mb.to_full_bz(rSigmak, tr_conj, ibz2bz, bz2ibz, 2, k_sym_trans)
-    
-    # Build Fock
-    Fk = Hk + Sigma_inf_k
-    
-    print(Fk.shape)
-    print(Sigma_tk.shape)
-    del rSigmak, rSigma_inf
-    
-    
-    #
-    # Wannier interpolation
-    #
-    
-    # Initialize pesto post processing
-    mbo = mb.MB_post(
-        fock=Fk, gtau=G_tk, sigma=Sigma_tk, mu=mu, S=Sk, kmesh=kmesh_scaled,
-        beta=T_inv, ir_file=ir_file
-    )
-    
-    # Wannier interpolation
-    if wannier:
-        print("Starting interpolation")
-        t1 = time.time()
-        # interpolate Sk
-        if args.x2c == 0:
-            kmf = dft.KUKS(mycell, kmesh_abs)
-            Sk_int = kmf.get_ovlp(mycell, band_kpts_abs)
-            Sk_int = np.array((Sk_int, Sk_int))
-        else:
-            kmf = dft.KGKS(mycell, kmesh_abs).x2c1e()
-            Sk_int = kmf.get_ovlp(mycell, band_kpts_abs)
-            Sk_int = Sk_int.reshape((1, ) + Sk_int.shape)
-        # interpolate Fk and Sigma_tk
-        Fk_int = winter.interpolate(
-            Fk, kmesh_scaled, band_kpts, dim=3, hermi=True
-        )
-        Sigma_tk_int = winter.interpolate_tk_object(
-            Sigma_tk, kmesh_scaled, band_kpts, dim=3, hermi=False
-        )
-        # form G_tk by solving dyson
-        print('Number of iw: ', mbo.ir.wsample.shape[0])
-        G_tk_int = dyson.solve_dyson(
-            Fk_int, Sk_int, Sigma_tk_int, mu, mbo.ir
-        )
-        t2 = time.time()
-        print("Time required for Wannier interpolation: ", t2 - t1)
-        print('Sk_int shape: ', Sk_int.shape)
-        print('Fk_int shape: ', Fk_int.shape)
-        print('Sigma_tk_int shape: ', Sigma_tk_int.shape)
-        print('G_tk_int shape: ', G_tk_int.shape)
-    else:
-        G_tk_int = mbo.gtau
-        Sigma_tk_int = mbo.sigma
-        Fk_int = mbo.fock
-        Sk_int = mbo.S
-    
-    
-    #
-    # Orthogonalization and Nevanlinna
-    #
-    
-    if orth_ao == 'sao':
-        print("Transforming interpolated Gtau to SAO basis")
-        Gt_ortho = orth.sao_orth(G_tk_int, Sk_int, type='g')
-    elif orth_ao == 'co':
-        print("Transforming interpolated Gtau to Canonical basis")
-        Gt_ortho = orth.canonical_orth(G_tk_int, Sk_int, type='g')
-    elif orth_ao == 'mo':
-        print("Transforming interpolated Gtau to MO basis")
-        fk_eigs, mo_vecs = spectral.compute_mo(Fk_int, Sk_int)
-        mo_vecs_adj = np.einsum('skba -> skab', mo_vecs.conj())
-        s_c = np.einsum('skab, skbc -> skac', Sk_int, mo_vecs)
-        cdag_s = np.einsum('skab, skbc -> skac', mo_vecs_adj, Sk_int)
-        Gt_ortho = np.einsum('skab, wskbc, skcd -> wskad', cdag_s, G_tk_int, s_c, optimize=True)
-    
-    noccs_orth = -np.einsum('skaa -> ska', Gt_ortho[-1])
-    Gt_ortho_diag = np.einsum('tskii -> tski', Gt_ortho)
-    if orth_ao == 'mo':
-        orb_min = args.mo_range[0]
-        orb_max = args.mo_range[1]
-        Gt_ortho_diag = Gt_ortho_diag[:, :, :, orb_min:orb_max]
-    
-    
-    # NOTE: The user can now control parameters that go into analytic continuation
-    #       such as no. of real freqs (n_real), w_min, w_max, and eta.
-    print("Starting Nevanlinna")
-    t3 = time.time()
-    nw = mbo.ir.wsample.shape[0]
-    iw_inp = mbo.ir.wsample[nw//2::1]
-    Gw_inp = mbo.ir.tau_to_w(Gt_ortho_diag)[nw//2::1]
-    freqs, A_w = analyt_cont.nevan_run(
-        Gw_inp, iw_inp, n_real=2001, w_min=-0.5, w_max=0.5, eta=args.eta
-    )
-    t4 = time.time()
-    print("Time required for Nevanlinna AC: ", t4 - t3)
-    
-    # Save interpolated data to HDF5
-    # This file contains the Green's function, Fock matrix, etc. at the k-points
-    # along the selected path
-    f = h5py.File(output, 'w')
-    # f["S-k"] = Sk_int
-    f["kpts_interpolate"] = band_kpts
-    f["kpath"] = kpath
-    f["sp_points"] = sp_points
-    f["sp_labels"] = labels
-    f["iter"+str(it)+"/mu"] = mu
-    f["nevanlinna/freqs"] = freqs
-    f["nevanlinna/dos"] = A_w
-    f["occs"] = noccs_orth
-    f.close()
 
-    # Traced DOS
-    f = h5py.File('traced_' + output, 'w')
-    f["kpts_interpolate"] = band_kpts
-    f["kpath"] = kpath
-    f["sp_points"] = sp_points
-    f["sp_labels"] = labels
-    f["iter"+str(it)+"/mu"] = mu
-    f["nevanlinna/freqs"] = freqs
-    f["nevanlinna/dos"] = np.einsum('wska -> wk', A_w)
-    f["occs"] = noccs_orth
-    f.close()
+    if args.beta is not None and (not np.isfinite(args.beta) or args.beta <= 0):
+        parser.error("--beta must be positive and finite")
+    mbo = mb.initialize_MB_post(args.sim, args.input, args.ir_file, args.legacy_ir,
+                                iteration=args.iter, beta=args.beta)
+    if mbo.sigma.shape != (mbo.ir.nts, *mbo.fock.shape):
+        parser.error("Self-energy dimensions do not match the IR grid and full k mesh")
+
+    if args.wannier:
+        with h5py.File(args.input) as f:
+            cell = gto.loads(f["Cell"][()])
+            mesh_abs = f["symmetry/k/mesh"][()]
+            stored_basis = f["orthogonalization"].attrs.get("mode", "none") if "orthogonalization" in f else "none"
+        path = Cell(cell.lattice_vectors(unit="Angstrom")).bandpath(
+            "".join(args.bandpath), npoints=args.bandpts, pbc=np.arange(3) < cell.dimension)
+        band_kpts = path.kpts
+        kpath, sp_points, labels = path.get_linear_kpoint_axis()
+        if not len(band_kpts) or not np.isfinite(band_kpts).all():
+            parser.error("Band path has no finite k points")
+
+        print("Starting interpolation")
+        start = time.time()
+        kwargs = dict(dim=cell.dimension, nk_list=mbo.nk_list)
+        fock = winter.interpolate(mbo.fock, mbo.kmesh, band_kpts, hermi=True, **kwargs)
+        sigma = winter.interpolate(mbo.sigma, mbo.kmesh, band_kpts, **kwargs)
+        # Orthogonalized Green input already has a metric in its stored
+        # gauge. AO input requires the direct overlap on the band path.
+        if stored_basis not in ("none", b"none"):
+            overlap = np.broadcast_to(np.eye(fock.shape[-1]), fock.shape)
+        else:
+            mf = dft.KUKS(cell, mesh_abs)
+            if args.x2c == 1:
+                mf = mf.sfx2c1e()
+            elif args.x2c == 2:
+                mf = dft.KGKS(cell, mesh_abs).x2c1e()
+            path_overlap = np.asarray(mf.get_ovlp(cell, cell.get_abs_kpts(band_kpts)))
+            if path_overlap.shape != fock.shape[1:]:
+                parser.error("Path overlap does not match the stored orbitals. Check --x2c.")
+            overlap = np.broadcast_to(path_overlap, fock.shape)
+        gtau = dyson.solve_dyson(fock, overlap, sigma, mbo.mu, mbo.ir)
+        print("Time required for Wannier interpolation:", time.time() - start)
+    else:
+        # With no interpolation the output indices refer to the source
+        # mesh, which generally does not trace a high-symmetry path.
+        band_kpts = mbo.kmesh
+        kpath, sp_points, labels = np.arange(len(band_kpts)), [], []
+        fock, overlap, gtau = mbo.fock, mbo.S, mbo.gtau
+        if gtau.shape != mbo.sigma.shape:
+            parser.error("Green's-function dimensions do not match the IR grid and full k mesh")
+
+    if args.orth == "co":
+        gtau_orth = orth.canonical_orth(gtau, overlap, type="g")
+    elif args.orth == "mo":
+        _, coefficients = orth.molecular_orbitals(fock, overlap)
+        gtau_orth = orth.mo_orth(gtau, overlap, coefficients, type="g")
+    else:
+        gtau_orth = orth.sao_orth(gtau, overlap, type="g")
+
+    diagonal = np.diagonal(gtau_orth, axis1=-2, axis2=-1)
+    occupations = -diagonal[-1]
+    if args.orth == "mo":
+        lo, hi = args.mo_range
+        diagonal = diagonal[..., lo:hi]
+        if diagonal.shape[-1] == 0:
+            parser.error("--mo_range selects no orbitals")
+
+    print("Starting Nevanlinna")
+    freqs, dos = mbo.AC_nevanlinna(gtau_orth=diagonal, n_real=2001,
+                                   w_min=-0.5, w_max=0.5, eta=args.eta)
+    traced = args.out.with_name("traced_" + args.out.name)
+    for output, spectrum in ((args.out, dos), (traced, dos.sum(axis=(1, 3)))):
+        with h5py.File(output, "w") as f:
+            f["kpts_interpolate"] = band_kpts
+            f["kpath"] = kpath
+            f["sp_points"] = sp_points
+            f["sp_labels"] = np.asarray(labels, dtype=h5py.string_dtype("utf-8"))
+            f[f"iter{mbo.iteration}/mu"] = mbo.mu
+            f["nevanlinna/freqs"] = freqs
+            f["nevanlinna/dos"] = spectrum
+            f["occs"] = occupations
+            if args.method:
+                f.attrs["method"] = args.method
 
 
 if __name__ == "__main__":
     main()
-

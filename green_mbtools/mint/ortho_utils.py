@@ -1,5 +1,6 @@
 import numpy as np
 import scipy.linalg as LA
+from ..pesto import orth
 from .symmetry_utils import get_representation, get_spinor_representation
 
 
@@ -30,12 +31,8 @@ def lowdin_per_k(Sk, tol=1e-9):
     result; ``_build_X_ibz`` realifies numerically-real inputs before
     calling this, so that gauge policy lives there, not here.
     '''
-    s_ev, s_eb = np.linalg.eigh(Sk)
-    istart = s_ev.searchsorted(tol)
-    s_sqrtev = np.sqrt(s_ev[istart:])
-    x_pinv = s_eb[:, istart:] * s_sqrtev
-    x = (s_eb[:, istart:].conj() * (1.0 / s_sqrtev)).T
-    return x, x_pinv
+    columns, dual = orth.canonical_factors(Sk, tol, eigh=np.linalg.eigh)
+    return columns.conj().T, dual
 
 
 def mo_per_k(Sk, C_k):
@@ -69,14 +66,7 @@ def symmetric_lowdin_per_k(Sk, tol=1e-9):
     ``X @ X_inv = I`` contract is required, use ``lowdin_per_k``
     (canonical, rectangular).
     '''
-    s_ev, s_eb = np.linalg.eigh(Sk)
-    kept = s_ev >= tol
-    s_sqrt = np.zeros_like(s_ev)
-    s_inv_sqrt = np.zeros_like(s_ev)
-    s_sqrt[kept] = np.sqrt(s_ev[kept])
-    s_inv_sqrt[kept] = 1.0 / np.sqrt(s_ev[kept])
-    X = (s_eb * s_inv_sqrt) @ s_eb.conj().T
-    X_inv = (s_eb * s_sqrt) @ s_eb.conj().T
+    X, X_inv = orth.symmetric_factors(Sk, thr=tol)
     return X.astype(np.complex128), X_inv.astype(np.complex128)
 
 
@@ -84,8 +74,7 @@ def _S_inv_half(Sk):
     '''
     Return ``S^{-1/2}`` via Hermitian eigendecomposition of S.
     '''
-    s_ev, s_eb = np.linalg.eigh(Sk)
-    return (s_eb / np.sqrt(s_ev)) @ s_eb.conj().T
+    return orth.symmetric_factors(Sk)[0]
 
 
 def natural_per_k(Sk, dmk):

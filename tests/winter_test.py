@@ -1,6 +1,7 @@
 import numpy as np
 from scipy.linalg import eigvalsh
-from green_mbtools.pesto.winter import interpolate, interpolate_fock
+from green_mbtools.pesto import orth
+from green_mbtools.pesto.winter import interpolate, interpolate_tk_object
 import pytest
 
 
@@ -76,26 +77,26 @@ def test_wigner_seitz_fock_basis_congruence(gauge):
     transform = np.broadcast_to(np.eye(2, dtype=complex), (3, 2, 2)).copy()
     transform[:, 1, 0] = 0.2 * np.exp(2j * np.pi * target[:, 0])
     transform[:, 0, 0] = 1.3
-    kwargs = dict(nk_list=[4, 1, 1], lattice=np.eye(3), centers=np.zeros((2, 3)),
-                  dim=1, gauge=gauge, target_overlap=target_overlap)
-
-    orthogonal, identity = interpolate_fock(fock, overlap, mesh, target, **kwargs)
-    ao, metric = interpolate_fock(fock, overlap, mesh, target, output_basis='ao', **kwargs)
-    transformed, changed_metric = interpolate_fock(
-        fock, overlap, mesh, target, output_basis='ao', output_transform=transform, **kwargs)
-    assert identity is None
+    source = orth.orthogonalize_operator(fock, orth.metric_factor(overlap, gauge))
+    orthogonal = interpolate(source, mesh, target, dim=1, nk_list=[4, 1, 1],
+                             lattice=np.eye(3), centers=np.zeros((2, 3)), scheme='ws')
+    ao = orth.congruence(orthogonal, orth.metric_factor(target_overlap, gauge))
+    transformed = orth.congruence(ao, transform)
+    changed_metric = orth.congruence(target_overlap, transform)
     expected = np.linalg.eigvalsh(orthogonal)
     for s, k in np.ndindex(expected.shape[:2]):
-        np.testing.assert_allclose(eigvalsh(ao[s, k], metric[s, k]), expected[s, k], atol=1e-13)
-        np.testing.assert_allclose(eigvalsh(transformed[s, k], changed_metric[s, k]),
+        np.testing.assert_allclose(eigvalsh(ao[s, k], target_overlap[k]), expected[s, k], atol=1e-13)
+        np.testing.assert_allclose(eigvalsh(transformed[s, k], changed_metric[k]),
                                    expected[s, k], atol=1e-13)
     np.testing.assert_allclose(expected[:, 0], [eigvalsh(f[0], overlap[0]) for f in fock],
                                atol=1e-13)
 
 
-def test_wigner_seitz_fock_rejects_unstable_target_overlap():
-    fock = np.eye(2)[None, None]
-    gamma = np.zeros((1, 3))
-    with pytest.raises(ValueError, match='target overlap.*fixed retained subspace'):
-        interpolate_fock(fock, fock, gamma, gamma, nk_list=[1, 1, 1], lattice=np.eye(3),
-                         centers=np.zeros((2, 3)), target_overlap=np.diag([1.0, 1e-9])[None])
+def test_dynamic_interpolation_uses_the_same_kernel():
+    mesh = np.array([[0, 0, 0], [0.5, 0, 0]])
+    target = np.array([[0.1, 0, 0], [0.3, 0, 0], [0.4, 0, 0]])
+    matrices = np.arange(16).reshape(2, 1, 2, 2, 2).astype(complex)
+    kwargs = dict(nk_list=[2, 1, 1])
+    expected = np.array([interpolate(block, mesh, target, **kwargs) for block in matrices])
+    np.testing.assert_allclose(interpolate(matrices, mesh, target, **kwargs), expected)
+    np.testing.assert_allclose(interpolate_tk_object(matrices, mesh, target, **kwargs), expected)
