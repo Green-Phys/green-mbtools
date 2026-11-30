@@ -485,7 +485,7 @@ def initialize_MB_post(sim_path, input_path, ir_file, legacy_ir=False, *,
         value = dataset[()]
         if value.ndim == ndim + 1 and value.shape[-1] == 2 and value.dtype == np.float64:
             return value.view(np.complex128)[..., 0]
-        return value
+        return value.view(np.complex128)
 
     with h5py.File(sim_path, 'r') as f:
         if iteration == -1:

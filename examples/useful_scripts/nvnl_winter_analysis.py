@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--beta", type=float, help="Inverse temperature (default: saved simulation grid)")
     parser.add_argument("--eta", type=float, default=0.001, help="Broadening")
     parser.add_argument("--wannier", type=int, choices=(0, 1), default=1, help="Toggle Wannier interpolation")
+    parser.add_argument("--interpolation", choices=("legacy", "ws"), default="legacy",
+                        help="Rectangular interpolation (default) or Wigner-Seitz in the stored orbital gauge")
     parser.add_argument("--celltype", type=str, default="cubic", help="Deprecated. Use the saved cell geometry.")
     parser.add_argument("--bandpath", nargs="+", default=["L", "G", "X", "K", "G"],
                         help="Compact ASE path or space-separated labels")
@@ -56,7 +58,20 @@ def main():
 
         print("Starting interpolation")
         start = time.time()
-        kwargs = dict(dim=cell.dimension, nk_list=mbo.nk_list)
+        kwargs = dict(dim=cell.dimension, nk_list=mbo.nk_list, scheme=args.interpolation)
+        if args.interpolation == "ws":
+            centers = cell.atom_coords()[[label[0] for label in cell.ao_labels(fmt=False)]]
+            if args.x2c == 2:
+                centers = np.concatenate((centers, centers))
+            if len(centers) != mbo.fock.shape[-1]:
+                parser.error("WS orbital centers do not match the stored orbitals. Check --x2c.")
+            if mbo.nk_list is None:
+                # Older files omit the mesh dimensions. Count the distinct fractional coordinates.
+                wrapped = np.round((mbo.kmesh - mbo.kmesh[0]) % 1, decimals=8) % 1
+                kwargs["nk_list"] = [len(np.unique(axis)) for axis in wrapped.T]
+            if np.prod(kwargs["nk_list"]) != len(mbo.kmesh):
+                parser.error("WS interpolation requires a full k mesh")
+            kwargs.update(lattice=cell.lattice_vectors(), centers=centers)
         fock = winter.interpolate(mbo.fock, mbo.kmesh, band_kpts, hermi=True, **kwargs)
         sigma = winter.interpolate_tk_object(mbo.sigma, mbo.kmesh, band_kpts, **kwargs)
         # Orthogonalized Green input already has a metric in its stored
