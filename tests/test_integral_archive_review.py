@@ -24,6 +24,91 @@ def identified_input(path, summary):
         f["symmetry/pairs/kpair_irre_list"] = [0, 1, 2, 3]
 
 
+def test_write_removes_staged_archive_after_serialized_verification_failure(
+    synthetic_archive, tmp_path, monkeypatch
+):
+    _, _, factors, geometry = synthetic_archive
+    output = tmp_path / "archive"
+    original_read = io.ArchiveReader.read
+
+    def incorrect_factor(reader, i, j):
+        assert (reader.path / "SGVQ_0.h5").is_file()
+        assert not output.exists()
+        return original_read(reader, i, j) + 1
+
+    options = dict(
+        set_kind="hf", finite_size_kind="none", producer_revision="synthetic"
+    )
+
+    def get_factor(i, j):
+        return factors[i, j]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io.ArchiveReader, "read", incorrect_factor)
+        with pytest.raises(ValueError, match="Serialized reconstruction failed"):
+            io.write_archive(geometry, get_factor, output, **options)
+    assert not list(tmp_path.iterdir())
+
+    summary = io.write_archive(geometry, get_factor, output, **options)
+    assert summary["file_bytes"] == sum(
+        path.stat().st_size for path in output.iterdir()
+    )
+
+
+def test_expansion_removes_staging_after_partial_write(
+    synthetic_archive, tmp_path, monkeypatch
+):
+    path, summary, *_ = synthetic_archive
+    inp, output = tmp_path / "input.h5", tmp_path / "expanded"
+    identified_input(inp, summary)
+    original_read = io.ArchiveReader.read
+
+    def fail_after_first_chunk(reader, i, j):
+        if (i, j) == (0, 0):
+            assert list(tmp_path.rglob("VQ_0.h5"))
+            assert not output.exists()
+            raise OSError("simulated factor read failure")
+        return original_read(reader, i, j)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io.ArchiveReader, "read", fail_after_first_chunk)
+        with pytest.raises(OSError, match="simulated factor read failure"):
+            io.expand_archive(path, inp, output, chunk_size=1)
+    assert set(tmp_path.iterdir()) == {inp}
+
+    io.expand_archive(path, inp, output, chunk_size=1)
+    with h5py.File(output / "meta.h5") as f:
+        np.testing.assert_array_equal(f["chunk_indices"][()], np.arange(4))
+
+
+def test_publication_preserves_destination_created_during_write(
+    synthetic_archive, tmp_path, monkeypatch
+):
+    _, _, factors, geometry = synthetic_archive
+    output = tmp_path / "archive"
+    original_read = io.ArchiveReader.read
+
+    def create_destination(reader, i, j):
+        output.mkdir(exist_ok=True)
+        return original_read(reader, i, j)
+
+    def get_factor(i, j):
+        return factors[i, j]
+
+    monkeypatch.setattr(io.ArchiveReader, "read", create_destination)
+    with pytest.raises(ValueError, match="Refusing to overwrite"):
+        io.write_archive(
+            geometry,
+            get_factor,
+            output,
+            set_kind="hf",
+            finite_size_kind="none",
+            producer_revision="synthetic",
+        )
+    assert list(tmp_path.iterdir()) == [output]
+    assert not list(output.iterdir())
+
+
 @pytest.mark.parametrize("name", ["nk", "nso", "NQ"])
 def test_expansion_rejects_mismatched_dimensions_before_output(
     synthetic_archive, tmp_path, name

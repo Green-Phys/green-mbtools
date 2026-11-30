@@ -6,7 +6,10 @@ absent. Offline conversion validates every omitted factor in its actual gauge.
 
 import hashlib
 import json
+from contextlib import contextmanager
+from os.path import lexists
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
@@ -108,6 +111,19 @@ def _sparse_operations(cell, kstruct, operations, ids):
     }
 
 
+@contextmanager
+def _staged_archive(output):
+    """Publish a complete directory with a rename on the destination filesystem."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".green-integrals-", dir=output.parent) as temporary:
+        staged = Path(temporary) / "archive"
+        staged.mkdir()
+        yield staged
+        if lexists(output):
+            raise ValueError("Refusing to overwrite an integral archive")
+        staged.rename(output)
+
+
 def write_archive(
     geometry,
     get_factor,
@@ -131,7 +147,7 @@ def write_archive(
     stabilizers; a separate physical reference can additionally be supplied.
     """
     output = Path(output)
-    if output.exists():
+    if lexists(output):
         raise ValueError("Refusing to overwrite an integral archive")
     if (
         set_kind not in ("hf", "correlation")
@@ -246,102 +262,103 @@ def write_archive(
     nrep = len(o.representatives)
     starts = np.arange(0, nrep, chunk_size, dtype=np.int64)
     counts = np.minimum(chunk_size, nrep - starts)
-    output.mkdir(parents=True)
-    with h5py.File(output / "meta.h5", "w") as f:
-        f.attrs.update(
-            integral_format=FORMAT,
-            format_version=1,
-            set_kind=set_kind,
-            finite_size_kind=finite_size_kind,
-            orbital_basis="ao" if stored_x is None else "square_X",
-            producer_revision=producer_revision,
-            input_fingerprint=fingerprint,
-            auxiliary_gauge_id=gauge_id,
-            complex_storage=PACKING,
-            transform_direction="representative_to_requested",
-            operation_order="spatial,time_reversal,exchange",
-            source_mode=source_mode,
-            time_reversal_enabled=o.time_reversal_enabled,
-            exchange_enabled=o.exchange_enabled,
-            validation_kind="complete_reference"
-            if reference_get_factor
-            else "metrics_and_stabilizers",
-        )
-        arrays = {
-            "dimensions": [nk, nao, naux, nrep, nq, len(o.operations)],
-            "mesh": o.mesh.coordinates,
-            "mesh_denominator": o.mesh.denominator,
-            "q_mesh": geometry.qmesh.coordinates,
-            "q_denominator": geometry.qmesh.denominator,
-            "representative_pairs": o.representatives,
-            "pair_to_representative": o.pair_to_representative,
-            "pair_operation": o.pair_operation,
-            "time_reversal": o.time_reversal.astype(np.int64),
-            "exchange": o.exchange.astype(np.int64),
-            "reciprocal_wraps": o.reciprocal_wraps,
-            "pair_q": np.array(
-                [[geometry.pair_q[i, j] for j in range(nk)] for i in range(nk)]
-            ),
-            "rotations": [op.rotation for op in o.operations],
-            "translation_numerator": [
-                [v.numerator for v in op.translation] for op in o.operations
-            ],
-            "translation_denominator": [
-                [v.denominator for v in op.translation] for op in o.operations
-            ],
-            "multiplication": o.multiplication,
-            "translation_carries": o.composition_translations,
-            "inverses": o.inverses,
-            "chunk_size": chunk_size,
-            "chunk_start": starts,
-            "chunk_valid_count": counts,
-        }
-        for key, value in arrays.items():
-            f[f"sg/{key}"] = np.asarray(value, dtype=np.int64)
-        for name, sparse in (("orbital", orbital), ("auxiliary", auxiliary)):
-            for key, value in sparse.items():
-                f[f"sg/{name}/{key}"] = value
-        metric = f.create_dataset(
-            "sg/captured_C", shape=(nq, naux, 2 * naux), dtype="float64"
-        )
-        for iq in range(nq):
-            metric[iq] = pack(geometry.gauges[iq].unwhitening)
-        if stored_x is not None:
-            f["sg/stored_x"] = pack(stored_x)
-            f["sg/stored_x_inverse"] = pack(x_inverse)
-        f.attrs["kernel_id"] = geometry.gauges[0].kernel_id
-    for start, count in zip(starts, counts):
-        with h5py.File(output / f"SGVQ_{start}.h5", "w") as f:
-            data = f.create_dataset(
-                "factors", (int(count), naux, nao, 2 * nao), dtype="float64"
+    with _staged_archive(output) as staged:
+        with h5py.File(staged / "meta.h5", "w") as f:
+            f.attrs.update(
+                integral_format=FORMAT,
+                format_version=1,
+                set_kind=set_kind,
+                finite_size_kind=finite_size_kind,
+                orbital_basis="ao" if stored_x is None else "square_X",
+                producer_revision=producer_revision,
+                input_fingerprint=fingerprint,
+                auxiliary_gauge_id=gauge_id,
+                complex_storage=PACKING,
+                transform_direction="representative_to_requested",
+                operation_order="spatial,time_reversal,exchange",
+                source_mode=source_mode,
+                time_reversal_enabled=o.time_reversal_enabled,
+                exchange_enabled=o.exchange_enabled,
+                validation_kind="complete_reference"
+                if reference_get_factor
+                else "metrics_and_stabilizers",
             )
-            for position in range(int(count)):
-                data[position] = pack(
-                    get_factor(*map(int, o.representatives[int(start) + position]))
+            arrays = {
+                "dimensions": [nk, nao, naux, nrep, nq, len(o.operations)],
+                "mesh": o.mesh.coordinates,
+                "mesh_denominator": o.mesh.denominator,
+                "q_mesh": geometry.qmesh.coordinates,
+                "q_denominator": geometry.qmesh.denominator,
+                "representative_pairs": o.representatives,
+                "pair_to_representative": o.pair_to_representative,
+                "pair_operation": o.pair_operation,
+                "time_reversal": o.time_reversal.astype(np.int64),
+                "exchange": o.exchange.astype(np.int64),
+                "reciprocal_wraps": o.reciprocal_wraps,
+                "pair_q": np.array(
+                    [[geometry.pair_q[i, j] for j in range(nk)] for i in range(nk)]
+                ),
+                "rotations": [op.rotation for op in o.operations],
+                "translation_numerator": [
+                    [v.numerator for v in op.translation] for op in o.operations
+                ],
+                "translation_denominator": [
+                    [v.denominator for v in op.translation] for op in o.operations
+                ],
+                "multiplication": o.multiplication,
+                "translation_carries": o.composition_translations,
+                "inverses": o.inverses,
+                "chunk_size": chunk_size,
+                "chunk_start": starts,
+                "chunk_valid_count": counts,
+            }
+            for key, value in arrays.items():
+                f[f"sg/{key}"] = np.asarray(value, dtype=np.int64)
+            for name, sparse in (("orbital", orbital), ("auxiliary", auxiliary)):
+                for key, value in sparse.items():
+                    f[f"sg/{name}/{key}"] = value
+            metric = f.create_dataset(
+                "sg/captured_C", shape=(nq, naux, 2 * naux), dtype="float64"
+            )
+            for iq in range(nq):
+                metric[iq] = pack(geometry.gauges[iq].unwhitening)
+            if stored_x is not None:
+                f["sg/stored_x"] = pack(stored_x)
+                f["sg/stored_x_inverse"] = pack(x_inverse)
+            f.attrs["kernel_id"] = geometry.gauges[0].kernel_id
+        for start, count in zip(starts, counts):
+            with h5py.File(staged / f"SGVQ_{start}.h5", "w") as f:
+                data = f.create_dataset(
+                    "factors", (int(count), naux, nao, 2 * nao), dtype="float64"
                 )
-    # Verification uses the serialized sparse phase blocks, not in-memory
-    # PySCF maps, and includes final-chunk and complex-packing behavior.
-    with ArchiveReader(
-        output, expected_fingerprint=fingerprint, expected_set_kind=set_kind
-    ) as reader:
-        requests = (
-            ((i, j) for i in range(nk) for j in range(nk))
-            if reference_get_factor
-            else map(tuple, o.representatives)
-        )
-        for i, j in requests:
-            reference = (
-                reference_get_factor(i, j) if reference_get_factor else get_factor(i, j)
+                for position in range(int(count)):
+                    data[position] = pack(
+                        get_factor(*map(int, o.representatives[int(start) + position]))
+                    )
+        # Verification uses the serialized sparse phase blocks, not in-memory
+        # PySCF maps, and includes final-chunk and complex-packing behavior.
+        with ArchiveReader(
+            staged, expected_fingerprint=fingerprint, expected_set_kind=set_kind
+        ) as reader:
+            requests = (
+                ((i, j) for i in range(nk) for j in range(nk))
+                if reference_get_factor
+                else map(tuple, o.representatives)
             )
-            if not np.allclose(reader.read(i, j), reference, atol=atol, rtol=rtol):
-                raise ValueError(f"Serialized reconstruction failed for {(i, j)}")
+            for i, j in requests:
+                reference = (
+                    reference_get_factor(i, j) if reference_get_factor else get_factor(i, j)
+                )
+                if not np.allclose(reader.read(i, j), reference, atol=atol, rtol=rtol):
+                    raise ValueError(f"Serialized reconstruction failed for {(i, j)}")
+        file_bytes = sum(path.stat().st_size for path in staged.iterdir())
     return {
         "input_fingerprint": fingerprint,
         "auxiliary_gauge_id": gauge_id,
         "full_pairs": nk * nk,
         "representatives": nrep,
         "chunks": len(starts),
-        "file_bytes": sum(p.stat().st_size for p in output.iterdir()),
+        "file_bytes": file_bytes,
         "source_build_time_saved": False,
     }
 
@@ -729,7 +746,7 @@ def expand_archive(archive, input_path, output, *, chunk_size=32):
     from importlib.metadata import version
 
     output = Path(output)
-    if output.exists() or not isinstance(chunk_size, int) or chunk_size <= 0:
+    if lexists(output) or not isinstance(chunk_size, int) or chunk_size <= 0:
         raise ValueError(
             "Expansion requires a fresh directory and positive chunk capacity"
         )
@@ -754,7 +771,9 @@ def expand_archive(archive, input_path, output, *, chunk_size=32):
             raise ValueError(
                 "Input lacks the SG archive identity; create an identified input copy first"
             )
-    with ArchiveReader(archive, expected_fingerprint=fingerprint) as reader:
+    with _staged_archive(output) as staged, ArchiveReader(
+        archive, expected_fingerprint=fingerprint
+    ) as reader:
         if dimensions != (reader.nk, reader.nao, reader.naux):
             raise ValueError("Legacy input/archive dimensions disagree (nk, nso, NQ)")
         if (
@@ -770,7 +789,6 @@ def expand_archive(archive, input_path, output, *, chunk_size=32):
         chunk_size = min(
             chunk_size, max(1, MAX_FACTOR_BUFFER_BYTES // reader.factor_bytes)
         )
-        output.mkdir(parents=True)
         starts = np.arange(0, len(pairs), chunk_size, dtype=np.int64)
         for start in starts:
             block = np.zeros(
@@ -778,9 +796,9 @@ def expand_archive(archive, input_path, output, *, chunk_size=32):
             )
             for index, pair in enumerate(pairs[start : start + chunk_size]):
                 block[index] = reader.read(*map(int, pair))
-            with h5py.File(output / f"VQ_{start}.h5", "w") as f:
+            with h5py.File(staged / f"VQ_{start}.h5", "w") as f:
                 f[str(start)] = pack(block)
-        with h5py.File(output / "meta.h5", "w") as f:
+        with h5py.File(staged / "meta.h5", "w") as f:
             f.attrs["__green_version__"] = version("green-mbtools")
             f["chunk_size"] = chunk_size
             f["chunk_indices"] = starts
