@@ -1,7 +1,7 @@
 """Validate complete physical factors, cross-pair ERIs, stored basis, and group actions.
 
-Run on GREEN_workstation; reads a saved complete reference and writes a fresh
-JSON report. It never changes reference integrals.
+Read a complete reference and write a JSON report. Memory use grows with the
+number of momentum pairs and the size of each factor.
 """
 
 import argparse

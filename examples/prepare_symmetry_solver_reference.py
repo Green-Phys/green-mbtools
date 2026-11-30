@@ -1,8 +1,8 @@
 """Prepare a bounded physical solver case, direct legacy, SG and expanded files.
 
-All calculations run on GREEN_workstation. Original complete references remain
-untouched. The input uses unreduced one-body k points so frozen G may break the
-crystal symmetry independently of integral compression.
+Allow scratch space for several copies of the integral data. The input uses
+unreduced one-body k points so frozen G may break crystal symmetry independently
+of integral compression.
 """
 
 import argparse

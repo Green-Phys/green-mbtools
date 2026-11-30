@@ -25,3 +25,52 @@ Diagnostic output reports the enabled time reversal and exchange flags.
 `matched_baseline_representatives` applies those same flags without spatial
 reduction. The stored `legacy_representatives` count is historical input data;
 its flags must not be inferred from its count alone.
+
+## Archive tools
+
+The archive layout and reconstruction equations are described in the
+[version 1 format specification](../green_mbtools/mint/integral_symmetry_format.md).
+
+`examples/compress_df_integrals.py` converts a complete reference with its
+original Cholesky factors into a smaller archive. It checks every omitted
+factor against the reference, then verifies the serialized archive before
+publishing the output directory. `examples/expand_df_integrals.py` writes
+legacy chunks in the original pair order using the identified input file.
+Both tools require a fresh output path.
+
+## Solver and producer settings
+
+Legacy storage is the default. Using a version 1 archive in a solver requires
+the corresponding native reader and integration in the CPU or GPU kernel.
+The solver selects it with `--integral_symmetry space_group`.
+`--integral_symmetry_cache_bytes N` limits each reader's metric and transform
+cache. The native default is 64 MiB per reader, and the standalone Python
+reader defaults to 256 MiB. GF2 uses six readers.
+`--integral_symmetry_preload_bytes N` limits native host preload per node
+(1 GiB by default). Chunked reads and preload reconstruct the same logical
+pairs. The 128 MiB individual factor and source chunk limit also applies
+when a cache or preload budget is larger.
+
+The representative CCGDF producer uses `--integral_symmetry space_group`,
+a fresh `--integral_symmetry_work DIRECTORY`, and separate fresh input, HF and
+correlation paths. It builds only representative three-center pairs while
+capturing every required momentum-transfer metric. The complete SCF cache is
+a separate cost. For Ewald correction, diagonal representatives use the
+captured GREEN legacy Ewald routine. Nonzero-transfer representatives come
+from the ordinary builder. Reduced-q GW records the actual correlation
+auxiliary gauge in `integral_symmetry/correlation_gauge_id`.
+
+## Physical validation
+
+With the representative producer available, run its independent ordinary and
+Ewald reference comparison with:
+
+```sh
+GREEN_RUN_PHYSICAL_SG_TESTS=1 python -m pytest -q tests/test_integral_default_ewald_physics.py
+```
+
+Setting `GREEN_SG_PHYSICS_FIXTURE_DIR` to a fresh directory retains the diamond
+and triclinic fixtures for native read tests. Each fixture has `hf` and
+`correlation` directories. Allow memory and scratch space for the complete
+reference when running the physical validation. The required resources grow
+with the mesh and basis sizes.
