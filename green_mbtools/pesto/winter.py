@@ -212,7 +212,8 @@ def interpolate_G(
 
     if Sigma_tk is not None:
         assert nts == Sigma_tk.shape[0], \
-            "Number of imaginary time points mismatches."
+            "Number of imaginary time points mismatches: the IR grid has " \
+            "{} points, Sigma_tk has {}.".format(nts, Sigma_tk.shape[0])
 
     if Sk is not None:
         print("Interpolating overlap...")

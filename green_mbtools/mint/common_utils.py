@@ -573,6 +573,14 @@ def add_common_params(parser):
     parser.add_argument("--diffuse_cutoff", type=float, default=0.0, help="Remove the diffused Gaussians whose exponents are less than the cutoff")
     parser.add_argument("--damping", type=float, default=0.0, help="Damping factor for mean-field iterations")
     parser.add_argument("--max_iter", type=int, default=100, help="Maximum number of iterations in the SCF loop")
+    parser.add_argument("--diis_space", type=int, default=16, help="Number of DIIS vectors kept in the mean-field iterations")
+    parser.add_argument("--diis_start_cycle", type=int, default=1, help="Mean-field iteration at which DIIS extrapolation starts")
+    parser.add_argument("--init_guess", choices=SCF_INIT_GUESSES, default="minao",
+                        help="PySCF initial guess for the mean-field density matrix when neither tmp.chk nor --dm0 is given")
+    parser.add_argument("--smearing_method", choices=SCF_SMEARING_METHODS, default=None,
+                        help="Occupation smearing in the mean-field calculation (default: no smearing)")
+    parser.add_argument("--smearing_sigma", type=float, default=None,
+                        help="Smearing width in Hartree; required with --smearing_method")
     parser.add_argument("--keep_cderi", type=lambda x: (str(x).lower() in ['true','1', 'yes']), default='false', help="Keep generated cderi files.")
     parser.add_argument("--job", choices=["init", "sym_path", "ewald_corr"], default="init", nargs="+")
     parser.add_argument(
@@ -616,6 +624,54 @@ def add_pbc_params(parser):
 _ORTH_ALIASES = {"0": "none", "1": "lowdin"}
 
 
+SCF_INIT_GUESSES = ("minao", "atom", "hcore")
+SCF_SMEARING_METHODS = ("fermi", "gauss")
+
+
+def validate_scf_controls(args):
+    '''
+    Check the mean-field convergence controls in ``args``.
+
+    Raises
+    ------
+    ValueError
+        if a control is out of range, or smearing is only partially specified
+    '''
+    if args.diis_space < 1:
+        raise ValueError("--diis_space must be at least 1, got {}".format(args.diis_space))
+    if args.diis_start_cycle < 0:
+        raise ValueError("--diis_start_cycle must be nonnegative, got {}".format(args.diis_start_cycle))
+    if args.init_guess not in SCF_INIT_GUESSES:
+        raise ValueError("--init_guess must be one of {}, got {!r}".format(", ".join(SCF_INIT_GUESSES), args.init_guess))
+    if args.smearing_method is None:
+        if args.smearing_sigma is not None:
+            raise ValueError("--smearing_sigma requires --smearing_method")
+    else:
+        if args.smearing_method not in SCF_SMEARING_METHODS:
+            raise ValueError("--smearing_method must be one of {}, got {!r}".format(
+                ", ".join(SCF_SMEARING_METHODS), args.smearing_method))
+        if args.smearing_sigma is None or not np.isfinite(args.smearing_sigma) or args.smearing_sigma <= 0:
+            raise ValueError("--smearing_method requires a positive, finite --smearing_sigma")
+
+
+def configure_scf(mf, args):
+    '''
+    Apply the mean-field convergence controls in ``args`` to the PySCF mean-field object ``mf``.
+
+    Smearing replaces the class of ``mf`` in place; the returned object is ``mf``.
+    '''
+    mf.diis_space = args.diis_space
+    mf.diis_start_cycle = args.diis_start_cycle
+    mf.damp = args.damping
+    mf.max_cycle = args.max_iter
+    mf.init_guess = args.init_guess
+    if args.smearing_method is not None:
+        from pyscf.scf import addons as scf_addons
+        logging.info("Mean-field smearing: %s, sigma = %g Ha", args.smearing_method, args.smearing_sigma)
+        scf_addons.smearing_(mf, sigma=args.smearing_sigma, method=args.smearing_method)
+    return mf
+
+
 def init_mol_params(params=None):
     '''
     Initialize argparse.ArgumentParser for Green/WeakCoupling python module and return a prased parameters map with parameters specific for molecular calculations
@@ -628,6 +684,7 @@ def init_mol_params(params=None):
     args.auxbasis = parse_basis(args.auxbasis)
     args.ecp = parse_basis(args.ecp)
     args.xc = parse_basis(args.xc)
+    validate_scf_controls(args)
     if args.x2c == 2 and args.restricted:
         raise RuntimeError("X2C calculation can not be spin restricted")
     if args.xc is not None:
@@ -667,6 +724,7 @@ def init_pbc_params(params=None):
     args.ecp = parse_basis(args.ecp)
     args.pseudo = parse_basis(args.pseudo)
     args.xc = parse_basis(args.xc)
+    validate_scf_controls(args)
     if args.x2c == 2 and args.restricted:
         raise RuntimeError("X2C calculation can not be spin restricted")
     if args.xc is not None:
@@ -911,9 +969,7 @@ def solve_mean_field(args, mydf, mycell):
     mydf._cderi = "cderi.h5"
     mf.kpts = mydf.kpts
     mf.with_df = mydf
-    mf.diis_space = 16
-    mf.damp = args.damping
-    mf.max_cycle = args.max_iter
+    configure_scf(mf, args)
     mf.chkfile = 'tmp.chk'
     if os.path.exists("tmp.chk"):
         init_dm = _init_guess_from_chk(mf, mycell, mf.chkfile)
@@ -954,9 +1010,7 @@ def solve_mol_mean_field(args, mydf, mycell):
     else:
         mf.with_df._cderi_to_save = "cderi_mol.h5"
         mf.with_df.build()
-    mf.diis_space = 16
-    mf.damp = args.damping
-    mf.max_cycle = args.max_iter
+    configure_scf(mf, args)
     mf.chkfile = 'tmp.chk'
     if os.path.exists("tmp.chk"):
         init_dm = _init_guess_from_chk(mf, mycell, mf.chkfile)
