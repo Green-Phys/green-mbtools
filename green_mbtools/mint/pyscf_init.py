@@ -46,6 +46,13 @@ class pyscf_init:
             self.args.damping = 0
         if self.args.max_iter is None:
             self.args.max_iter = 100
+        if self.args.diis_space is None:
+            self.args.diis_space = 16
+        if self.args.diis_start_cycle is None:
+            self.args.diis_start_cycle = 1
+        if self.args.init_guess is None:
+            self.args.init_guess = "minao"
+        comm.validate_scf_controls(self.args)
         self.cell = self.cell_object()
         
     
