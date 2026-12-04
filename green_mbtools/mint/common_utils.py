@@ -578,7 +578,8 @@ def add_common_params(parser):
     parser.add_argument("--init_guess", choices=SCF_INIT_GUESSES, default="minao",
                         help="PySCF initial guess for the mean-field density matrix when neither tmp.chk nor --dm0 is given")
     parser.add_argument("--smearing_method", choices=SCF_SMEARING_METHODS, default=None,
-                        help="Occupation smearing in the mean-field calculation (default: no smearing)")
+                        help="Occupation smearing in the mean-field calculation (default: no smearing); "
+                             "not supported for molecular --x2c 2")
     parser.add_argument("--smearing_sigma", type=float, default=None,
                         help="Smearing width in Hartree; required with --smearing_method")
     parser.add_argument("--keep_cderi", type=lambda x: (str(x).lower() in ['true','1', 'yes']), default='false', help="Keep generated cderi files.")
@@ -626,6 +627,12 @@ _ORTH_ALIASES = {"0": "none", "1": "lowdin"}
 
 SCF_INIT_GUESSES = ("minao", "atom", "hcore")
 SCF_SMEARING_METHODS = ("fermi", "gauss")
+# PySCF's molecular smearing treats every non-UHF object as restricted and fills each orbital
+# with up to two electrons. For GHF/GKS spin orbitals (molecular --x2c 2) that gives wrong
+# densities and energies. The periodic KGHF/KGKS path occupies spin orbitals correctly.
+MOL_GHF_SMEARING_ERROR = (
+    "--smearing_method is not supported for molecular --x2c 2 (GHF/GKS): PySCF's molecular "
+    "smearing would occupy each spin orbital with up to two electrons")
 
 
 def validate_scf_controls(args):
@@ -666,6 +673,8 @@ def configure_scf(mf, args):
     mf.max_cycle = args.max_iter
     mf.init_guess = args.init_guess
     if args.smearing_method is not None:
+        if mf.istype('GHF') and not mf.istype('KSCF'):
+            raise ValueError(MOL_GHF_SMEARING_ERROR)
         from pyscf.scf import addons as scf_addons
         logging.info("Mean-field smearing: %s, sigma = %g Ha", args.smearing_method, args.smearing_sigma)
         scf_addons.smearing_(mf, sigma=args.smearing_sigma, method=args.smearing_method)
@@ -687,6 +696,8 @@ def init_mol_params(params=None):
     validate_scf_controls(args)
     if args.x2c == 2 and args.restricted:
         raise RuntimeError("X2C calculation can not be spin restricted")
+    if args.x2c == 2 and args.smearing_method is not None:
+        raise ValueError(MOL_GHF_SMEARING_ERROR)
     if args.xc is not None:
         if args.x2c == 2:
             args.mean_field = mdft.GKS

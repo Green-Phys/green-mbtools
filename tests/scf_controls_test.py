@@ -130,3 +130,40 @@ def test_periodic_smearing_occupations(tmp_path, monkeypatch, method):
     assert mf.sigma == sigma and mf.smearing_method == method
     nkpts = len(mf.kpts)
     _check_smeared_occupations(mf, method, sigma, nelectron=2 * nkpts)
+
+
+SMEARING = ["--smearing_method", "fermi", "--smearing_sigma", "0.3"]
+
+
+def test_molecular_x2c1e_smearing_is_rejected():
+    # PySCF's molecular smearing would fill GHF/GKS spin orbitals with up to two electrons.
+    with pytest.raises(ValueError, match="not supported for molecular --x2c 2"):
+        comm.init_mol_params(params=MOL_PARAMS + ["--x2c", "2"] + SMEARING)
+
+
+def test_configure_scf_rejects_molecular_ghf_smearing():
+    # Guards callers that build args without init_mol_params.
+    from pyscf import gto, scf as mscf
+    args = comm.init_mol_params(params=MOL_PARAMS + SMEARING)
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", verbose=0)
+    with pytest.raises(ValueError, match="not supported for molecular --x2c 2"):
+        comm.configure_scf(mscf.GHF(mol), args)
+
+
+def test_periodic_ghf_smearing_occupies_spin_orbitals(tmp_path, monkeypatch):
+    # KGHF (periodic --x2c 2) stays supported: each spin orbital holds at most one electron,
+    # so the occupations follow the single-occupancy Fermi function and match KUHF.
+    from pyscf.pbc import gto, scf as pscf
+    monkeypatch.chdir(tmp_path)
+    sigma = 0.3
+    args = comm.init_pbc_params(params=PBC_PARAMS + SMEARING)
+    cell = gto.M(atom="H 0 0 0; H 0 0 0.74", a=np.eye(3) * 4.0, basis="sto-3g", verbose=0)
+    kpts = cell.make_kpts([2, 1, 1])
+    energies = {}
+    for name, cls in (("ghf", pscf.KGHF), ("uhf", pscf.KUHF)):
+        mf = comm.configure_scf(cls(cell, kpts).density_fit(), args)
+        mf.kernel()
+        assert mf.converged
+        _check_smeared_occupations(mf, "fermi", sigma, nelectron=2 * len(kpts))
+        energies[name] = mf.e_tot
+    np.testing.assert_allclose(energies["ghf"], energies["uhf"], atol=1e-7)
