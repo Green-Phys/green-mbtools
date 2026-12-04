@@ -6,12 +6,12 @@ from . import dyson, ft
 
 
 def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None,
-                *, scheme='legacy', lattice=None, centers=None):
+                *, scheme='wannier', lattice=None, centers=None):
     """Interpolate static (spin, k, orbital, orbital) matrices in k.
 
     Spin-independent input may omit the spin axis. Both meshes use
     fractional reciprocal coordinates. Supply nk_list for a full uniform
-    mesh with independent axis sizes. Without it, legacy mode infers a
+    mesh with independent axis sizes. Without it, Wannier mode infers a
     cubic or square mesh from dim.
 
     The WS scheme uses lattice vectors (rows) and Cartesian orbital
@@ -31,7 +31,7 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
 
 
 def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False,
-                          nk_list=None, *, scheme='legacy', lattice=None, centers=None):
+                          nk_list=None, *, scheme='wannier', lattice=None, centers=None):
     """Interpolate in k for each time and spin of (nt, ns, nk, norb, norb).
 
     The output retains all nt time samples in the input order and has
@@ -39,8 +39,8 @@ def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=F
     """
     obj_tk = np.asarray(obj_tk)
     nt, ns, nk, norb, _ = obj_tk.shape
-    # The legacy loop visits spin inside time. Batch in the same order so
-    # all slices share one set of Fourier phases, then restore the axes.
+    # Batch spin inside time so all slices share one set of Fourier phases,
+    # then restore the axes in their original order.
     batches = obj_tk.reshape(nt * ns, nk, norb, norb)
     result = _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
                             scheme, lattice, centers)
@@ -50,10 +50,12 @@ def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=F
 def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
                    scheme, lattice, centers):
     nk = batches.shape[1]
+    if scheme == 'legacy':
+        scheme = 'wannier'
     if scheme == 'ws':
         result = wigner_seitz_interpolate(batches, kmesh, kpts_inter, nk_list,
                                           lattice, centers, dim=dim)
-    elif scheme == 'legacy':
+    elif scheme == 'wannier':
         if nk_list is None:
             if dim not in (2, 3):
                 raise ValueError('Supply nk_list for a mesh other than 2D or 3D')
@@ -75,7 +77,7 @@ def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
 
     if hermi:
         symmetrized = (result + result.swapaxes(-1, -2).conj()) / 2
-        if scheme == 'legacy' or debug:
+        if scheme == 'wannier' or debug:
             print('The largest Hermitization error = ', np.max(np.abs(symmetrized - result)))
         result = symmetrized
     return result

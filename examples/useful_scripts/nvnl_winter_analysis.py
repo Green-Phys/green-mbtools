@@ -17,8 +17,9 @@ def main():
     parser.add_argument("--beta", type=float, help="Inverse temperature (default: saved simulation grid)")
     parser.add_argument("--eta", type=float, default=0.001, help="Broadening")
     parser.add_argument("--wannier", type=int, choices=(0, 1), default=1, help="Toggle Wannier interpolation")
-    parser.add_argument("--interpolation", choices=("legacy", "ws"), default="legacy",
-                        help="Rectangular interpolation (default) or Wigner-Seitz in the stored orbital gauge")
+    parser.add_argument("--interpolation", choices=("wannier", "ws"), default="wannier",
+                        type=lambda scheme: "wannier" if scheme == "legacy" else scheme,
+                        help="Rectangular Wannier interpolation (default) or Wigner-Seitz in the stored orbital gauge")
     parser.add_argument("--celltype", type=str, default="cubic", help="Deprecated. Use the saved cell geometry.")
     parser.add_argument("--bandpath", nargs="+", default=["L", "G", "X", "K", "G"],
                         help="Compact ASE path or space-separated labels")

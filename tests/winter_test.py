@@ -103,7 +103,7 @@ def test_dynamic_interpolation_uses_the_same_kernel():
         interpolate(matrices, mesh, target, **kwargs)
 
 
-@pytest.mark.parametrize('scheme', ['legacy', 'ws'])
+@pytest.mark.parametrize('scheme', ['wannier', 'ws'])
 def test_dynamic_interpolation_preserves_time_and_spin(scheme):
     mesh = np.zeros((4, 3))
     mesh[:, 0] = np.arange(4) / 4

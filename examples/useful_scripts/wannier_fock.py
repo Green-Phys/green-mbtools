@@ -30,7 +30,7 @@ parser.add_argument(
 )
 parser.add_argument(
     "--bz_type", type=str, default=None,
-    help="Deprecated; explicitly selects a legacy path instead of ASE inference.",
+    help="Deprecated. Select an ASE special-path preset.",
 )
 parser.add_argument(
     "--bandpath", type=str, nargs="*", default=None,
@@ -40,8 +40,9 @@ parser.add_argument("--bandpts", type=int, default=50, help="Number of k-points 
 parser.add_argument("--input", type=str, default="input.h5", help="Input file used in GW calculation.")
 parser.add_argument("--out", type=str, default='fock_bands.h5', help="Name for output file (should be .h5 format).")
 parser.add_argument("--x2c", type=int, default=0, help="level of x2c approximation: 0=none, 1=sfx2c1e, 2=x2c1e.")
-parser.add_argument("--interpolation", choices=("legacy", "ws"), default="legacy",
-                    help="Rectangular interpolation or orbital-center Wigner-Seitz interpolation")
+parser.add_argument("--interpolation", choices=("wannier", "ws"), default="wannier",
+                    type=lambda scheme: "wannier" if scheme == "legacy" else scheme,
+                    help="Rectangular Wannier interpolation (default) or orbital-center Wigner-Seitz interpolation")
 parser.add_argument("--gauge", choices=("lowdin", "cholesky"),
                     help="WS interpolation gauge (default: lowdin)")
 parser.add_argument("--output-basis", choices=("ao", "orthogonal", "mo"),
@@ -190,7 +191,7 @@ if use_ws:
     # is applied at the path points after interpolation.
     standard = orth.orthogonalize_operator(source_fock, orth.metric_factor(source_overlap, gauge))
     Fk_int = winter.interpolate(standard, kmesh_scaled, band_kpts, dim=dim,
-                                debug=debug, nk_list=nk_list, scheme='ws',
+                                debug=debug, nk_list=nk_list, scheme=args.interpolation,
                                 lattice=lattice, centers=centers[retained % nao_spatial])
     Fk_int = checked_hermitian(Fk_int, 'WS-interpolated Fock matrices')
     metric = None
@@ -207,7 +208,7 @@ if use_ws:
     Sk_int = np.broadcast_to(np.eye(len(retained)), Fk_int.shape) if metric is None else metric
 else:
     Fk_int = winter.interpolate(Fk, kmesh_scaled, band_kpts, nk_list=nk_list,
-                                hermi=True, debug=debug)
+                                hermi=True, debug=debug, scheme=args.interpolation)
     metric = np.broadcast_to(Sk_int, Fk_int.shape)
 
 # Solve the generalized eigenvalue problems
