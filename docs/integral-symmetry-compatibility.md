@@ -40,9 +40,11 @@ Both tools require a fresh output path.
 
 ## Solver and producer settings
 
-Legacy storage is the default. Using a version 1 archive in a solver requires
-the corresponding native reader and integration in the CPU or GPU kernel.
-The solver selects it with `--integral_symmetry space_group`.
+Input generation defaults to legacy integral storage. Using a version 1
+archive in a solver requires the corresponding native reader and CPU or GPU
+integration. Readers with automatic detection select the layout from the
+integral directory's `meta.h5`. To request space-group reading explicitly, pass
+`--integral_symmetry space_group` to the solver.
 `--integral_symmetry_cache_bytes N` limits each reader's metric and transform
 cache. The native default is 64 MiB per reader, and the standalone Python
 reader defaults to 256 MiB. GF2 uses six readers.

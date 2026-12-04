@@ -38,10 +38,12 @@ REQUIRED_ATTRIBUTES = (
 
 
 def pack(value):
+    """View contiguous complex128 values as interleaved real and imaginary parts."""
     return np.ascontiguousarray(value, dtype=np.complex128).view(np.float64)
 
 
 def unpack(value, shape):
+    """Decode a validated interleaved float64 array to the requested complex shape."""
     value = np.asarray(value)
     if value.dtype != np.dtype("float64") or value.shape != (
         *shape[:-1],
@@ -54,6 +56,7 @@ def unpack(value, shape):
 
 
 def input_fingerprint(cell, kpts, stored_x=None):
+    """Identify the cell, ordered k mesh, and optional stored orbital basis."""
     payload = {
         "lattice": cell.lattice_vectors(),
         "atoms": cell._atom,
@@ -140,11 +143,20 @@ def write_archive(
     source_mode="complete",
     reference_get_factor=None,
 ):
-    """Write a fresh archive from complete factors or a representative builder.
+    """Validate and publish a space-group archive in a fresh directory.
 
-    Complete conversion verifies every omitted factor. A representative build
-    verifies captured metric covariance for every pair and representative
-    stabilizers; a separate physical reference can additionally be supplied.
+    ``geometry`` supplies the pair map and the captured auxiliary metric frames.
+    ``get_factor(i, j)`` returns the complex factor for an ordered pair, with
+    axes for the auxiliary basis and the two orbital bases. ``set_kind`` and
+    ``finite_size_kind`` identify the Coulomb integral set. ``producer_revision``
+    records the source revision of the writer.
+
+    In ``complete`` mode the writer compares every reconstructed pair against
+    the direct factor. In ``representatives`` mode it verifies metric symmetry
+    and compares operations that fix a representative. Supply
+    ``reference_get_factor`` for an independent direct comparison in that mode.
+    The returned dictionary records the archive identity, pair counts, and
+    total file size after verification.
     """
     output = Path(output)
     if lexists(output):
@@ -364,6 +376,14 @@ def write_archive(
 
 
 class ArchiveReader:
+    """Read a density-fitting space-group archive and reconstruct requested pairs.
+
+    Open the archive directory in a ``with`` block to close its metadata file
+    on exit. Supply the expected input fingerprint and integral set when using
+    factors with an existing solver input. ``cache_bytes`` bounds the retained
+    dense transforms and metric factors.
+    """
+
     def __init__(
         self,
         path,
@@ -632,6 +652,7 @@ class ArchiveReader:
         return SimpleNamespace(unwhitening=matrix, gauge_id=key, kernel_id=kernel)
 
     def representative(self, position):
+        """Return a stored factor by representative index. Treat the view as read-only."""
         if not 0 <= position < self.nrep:
             raise ValueError("Representative ID out of range")
         start = position // self.chunk_size * self.chunk_size
@@ -655,6 +676,11 @@ class ArchiveReader:
         return self.chunk[position - start]
 
     def read(self, i, j, *, output_slice=None):
+        """Reconstruct the factor for ordered k-point indices ``i`` and ``j``.
+
+        Pass ``output_slice=(start, count)`` to select rows of the auxiliary
+        index. Those output rows include contributions from all source rows.
+        """
         if not 0 <= i < self.nk or not 0 <= j < self.nk:
             raise ValueError("Requested k pair is out of range")
         position, opid = int(self.pair_rep[i, j]), int(self.pair_op[i, j])
@@ -732,6 +758,7 @@ class ArchiveReader:
         )
 
     def close(self):
+        """Close the archive metadata file."""
         self.file.close()
 
     def __enter__(self):
@@ -742,7 +769,12 @@ class ArchiveReader:
 
 
 def expand_archive(archive, input_path, output, *, chunk_size=32):
-    """Expand in the exact original legacy irreducible-pair order."""
+    """Publish legacy integral chunks in the pair order of the matching input.
+
+    ``input_path`` is an input HDF5 file with the archive's fingerprint.
+    ``output`` must be a fresh directory. The requested maximum ``chunk_size``
+    is reduced when necessary to stay within the source buffer limit.
+    """
     from importlib.metadata import version
 
     output = Path(output)

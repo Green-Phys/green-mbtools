@@ -1,8 +1,10 @@
-"""Prepare a bounded physical solver case, direct legacy, SG and expanded files.
+"""Prepare matched solver inputs with and without space-group integral storage.
 
-Allow scratch space for several copies of the integral data. The input uses
-unreduced one-body k points so frozen G may break crystal symmetry independently
-of integral compression.
+Compare directly generated legacy integrals, a space-group archive, and its
+expansion in the legacy layout. Use small reference cases and allow scratch
+space for several copies of the integrals. The one-body input keeps the full
+k-point mesh so the solver's Green's function can break crystal symmetry
+independently of the integral storage.
 """
 
 import argparse
@@ -30,6 +32,7 @@ from validate_complete_integral_reference import load_reference
 
 
 def direct_legacy(output, pairs, factors, chunk=5):
+    """Write direct reference factors in the legacy pair order used by the solver."""
     output.mkdir()
     starts = np.arange(0, len(pairs), chunk, dtype=np.int64)
     for start in starts:
@@ -47,15 +50,24 @@ def direct_legacy(output, pairs, factors, chunk=5):
 
 
 def main():
+    """Build one solver input and write the matching integral directories."""
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--hf", required=True)
-    p.add_argument("--correlation", required=True)
-    p.add_argument("--out", required=True)
-    p.add_argument("--revision", required=True)
+    p.add_argument(
+        "--hf",
+        required=True,
+        help="Complete ordinary-Coulomb HF reference HDF5 file next to its cderi.h5",
+    )
+    p.add_argument(
+        "--correlation", required=True, help="Complete Ewald-corrected correlation reference HDF5 file"
+    )
+    p.add_argument(
+        "--out", required=True, help="Fresh directory for the solver input and integral directories"
+    )
+    p.add_argument("--revision", required=True, help="Source revision of the archive writer")
     p.add_argument(
         "--hf-only",
         action="store_true",
-        help="Prepare a bounded HF-only solver fixture",
+        help="Prepare just the HF integral directories",
     )
     args = p.parse_args()
     output = Path(args.out).resolve()
@@ -68,6 +80,8 @@ def main():
     provider = df.GDF(cell, kpts)
     provider.auxcell = aux
     provider._cderi = str(output / "cderi.h5")
+    # Use the supplied density-fitting factors and explicit solver-fixture
+    # settings. The general mean-field driver also manages checkpoint restarts.
     mean_field = scf.KRHF(cell, kpts)
     mean_field.with_df = provider
     mean_field.conv_tol = 1e-9
