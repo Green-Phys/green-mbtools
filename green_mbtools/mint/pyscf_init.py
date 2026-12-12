@@ -46,6 +46,13 @@ class pyscf_init:
             self.args.damping = 0
         if self.args.max_iter is None:
             self.args.max_iter = 100
+        if self.args.diis_space is None:
+            self.args.diis_space = 16
+        if self.args.diis_start_cycle is None:
+            self.args.diis_start_cycle = 1
+        if self.args.init_guess is None:
+            self.args.init_guess = "minao"
+        comm.validate_scf_controls(self.args)
         self.cell = self.cell_object()
         
     
@@ -525,7 +532,7 @@ class pyscf_mol_init (pyscf_init):
         h_in.close()
         h_out.close()
         mydf = comm.construct_gdf(self.args, self.kcell, self.kmesh)
-        int_utils.compute_integrals(self.args, self.kcell, mydf, self.kmesh, nao, X_k, "df_hf_int", "cderi.h5", True, self.args.keep_cderi)
+        int_utils.compute_integrals(self.args, self.kcell, mydf, self.kmesh, nao, X_k, self.args.hf_int_path, "cderi.h5", True, self.args.keep_cderi)
         mydf = None
 
     def df_object(self, mydf=None):
