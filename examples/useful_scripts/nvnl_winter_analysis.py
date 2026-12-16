@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 from ase.cell import Cell
 from pyscf.pbc import gto, dft
-from green_mbtools.pesto import mb, orth, winter, dyson
+from green_mbtools.pesto import mb, orth, spectral, winter, dyson
 from green_mbtools.version import require_input_version
 
 
@@ -157,7 +157,8 @@ def main():
     if args.orth == "co":
         gtau_orth = orth.canonical_orth(gtau, overlap, type="g")
     elif args.orth == "mo":
-        _, coefficients = orth.molecular_orbitals(fock, overlap)
+        orbital_fock = fock.astype(np.result_type(fock, overlap), copy=False)
+        _, coefficients = spectral.compute_mo(orbital_fock, overlap)
         gtau_orth = orth.mo_orth(gtau, overlap, coefficients, type="g")
     else:
         gtau_orth = orth.sao_orth(gtau, overlap, type="g")

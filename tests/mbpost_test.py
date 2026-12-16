@@ -1,7 +1,7 @@
 from pathlib import Path
 from runpy import run_path
 
-from green_mbtools.pesto import dyson, mb, orth
+from green_mbtools.pesto import dyson, mb, orth, spectral
 import numpy as np
 import pytest
 import h5py
@@ -102,7 +102,7 @@ def test_to_full_bz(data_path):
 def test_canonical_mo_transforms_use_the_correct_metric():
     overlap = np.array([[[[1.2, 0.1j], [-0.1j, 0.8]]]])
     fock = np.array([[[[-0.5, 0.15], [0.15, 0.7]]]], dtype=complex)
-    energy, coefficients = orth.molecular_orbitals(fock, overlap)
+    energy, coefficients = spectral.compute_mo(fock, overlap)
     np.testing.assert_allclose(orth.congruence(overlap, coefficients), np.eye(2)[None, None], atol=1e-13)
     np.testing.assert_allclose(orth.mo_orth(fock, overlap, coefficients),
                                energy[..., None] * np.eye(2), atol=1e-13)

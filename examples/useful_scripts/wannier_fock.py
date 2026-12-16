@@ -6,7 +6,7 @@ import h5py
 from ase.cell import Cell
 from ase.dft.kpoints import special_paths
 from pyscf.pbc import gto, dft
-from green_mbtools.pesto import orth, winter
+from green_mbtools.pesto import orth, spectral, winter
 import matplotlib.pyplot as plt
 
 #
@@ -199,7 +199,7 @@ if use_ws:
         Fk_int = orth.congruence(Fk_int, orth.metric_factor(target_overlap, gauge))
         metric = np.broadcast_to(target_overlap, Fk_int.shape)
     if output_basis == 'mo':
-        _, mo_coeff = orth.molecular_orbitals(Fk_int, metric)
+        _, mo_coeff = spectral.compute_mo(Fk_int, metric)
         Fk_int = orth.mo_orth(Fk_int, metric, mo_coeff)
         metric = None
     print(f'WS interpolation: {gauge} gauge, {output_basis} output, '
