@@ -120,17 +120,23 @@ def wigner_seitz_interpolate(obj_k, kmesh, kpts, nk_list, lattice, centers, dim=
 
     The tensor has shape ``(spin, k, orbital, orbital)``. The k-points use
     fractional reciprocal coordinates. The three lattice vectors are rows
-    of ``lattice``, and ``centers`` has one Cartesian center per orbital in
-    the same length units. Only the first ``dim`` axes are periodic.
+    of ``lattice``, and ``centers`` has shape ``(norb, 3)`` with finite
+    Cartesian coordinates in the same length units. Only the first
+    ``dim`` axes are periodic.
     """
     obj_k = np.asarray(obj_k)
     kmesh, kpts, lattice, centers = (np.asarray(x, dtype=float)
                                      for x in (kmesh, kpts, lattice, centers))
+    ns, _, nao, _ = obj_k.shape
+    if centers.shape != (nao, 3):
+        raise ValueError(f'WS centers must have shape {(nao, 3)}, got {centers.shape}')
+    if not np.isfinite(centers).all():
+        raise ValueError('WS centers must contain only finite Cartesian coordinates')
+
     nk = np.asarray(nk_list, dtype=int)
     origin = kmesh[0]
     rmesh = ft.construct_rmesh(*nk)
     inverse = np.exp(-2j * np.pi * rmesh @ kmesh.T) / len(kmesh)
-    ns, _, nao, _ = obj_k.shape
     coefficients = (inverse @ obj_k.reshape(ns, len(kmesh), -1)).reshape(obj_k.shape)
     positions, groups = np.unique(centers, axis=0, return_inverse=True)
     fractional = positions @ np.linalg.inv(lattice)

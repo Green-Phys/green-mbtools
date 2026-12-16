@@ -42,14 +42,19 @@ def _load_checkpoint(sim_path, input_path, ir_file, legacy_ir=False, *, iteratio
         nk_list = symmetry["nk_list"][()] if "nk_list" in symmetry else None
         ibz2bz = symmetry["ibz2bz"][()]
         bz2ibz = symmetry["bz2ibz"][()]
-        conjugate = symmetry["tr_conj"][()]
+        time_reversal = symmetry["tr_conj"][()].astype(bool)
         rotation = symmetry["k_sym_transform_ao"][()] if "k_sym_transform_ao" in symmetry else None
 
+    if rotation is not None:
+        # Stored rotations use (U @ X @ U†)* on time-reversal partners.
+        # to_full_bz conjugates X first, so conjugate U for those partners too.
+        rotation[time_reversal] = rotation[time_reversal].conj()
+
     def full_bz(matrix, axis):
-        # The same symmetry rotations apply to both ordinary and spinor
-        # matrices. Keep the stored representation in its original basis.
         if rotation is not None and matrix.shape[axis] == len(ibz2bz):
-            return mb.to_full_bz(matrix, conjugate, ibz2bz, bz2ibz, axis, rotation)
+            # The helper allocates its output in the input matrix's dtype.
+            matrix = matrix.astype(np.result_type(matrix, rotation), copy=False)
+            return mb.to_full_bz(matrix, time_reversal, ibz2bz, bz2ibz, axis, rotation)
         if matrix.shape[axis] == len(bz2ibz):
             return matrix
         if rotation is None:

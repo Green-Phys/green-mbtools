@@ -136,6 +136,51 @@ def test_gw_self_energy_only_checkpoint(data_path, tmp_path, packed_complex):
     np.testing.assert_allclose(loaded.gtau, expected)
 
 
+def test_spectral_checkpoint_expands_complex_time_reversal_rotations(data_path, tmp_path):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load_checkpoint = run_path(str(driver))["_load_checkpoint"]
+    data_dir = Path(pytest.test_data_dir)
+    with h5py.File(data_dir / "H2_GW/sim.h5") as fixture:
+        iteration = int(fixture["iter"][()])
+        tau = fixture[f"iter{iteration}/Selfenergy/mesh"][()]
+
+    identity = np.eye(2, dtype=complex)
+    u = np.diag([1, 1j])
+    rotations = np.stack((identity, u, u))
+    input_path = tmp_path / "input.h5"
+    with h5py.File(input_path, "w") as f:
+        f.attrs["__green_version__"] = "1.1.0"
+        f["HF/S-k"] = np.broadcast_to(identity, (1, 3, 2, 2))
+        f["HF/H-k"] = np.zeros((1, 3, 2, 2), dtype=complex)
+        symmetry = f.create_group("symmetry/k")
+        symmetry["mesh_scaled"] = [[0, 0, 0], [1 / 3, 0, 0], [-1 / 3, 0, 0]]
+        symmetry["ibz2bz"] = [0]
+        symmetry["bz2ibz"] = [0, 0, 0]
+        symmetry["tr_conj"] = [0, 0, 1]
+        symmetry["k_sym_transform_ao"] = rotations
+
+    sigma_inf = np.array([[2, 1 + 2j], [1 - 2j, -1]])
+    sigma_tau = np.linspace(0.1, 0.9, len(tau))[:, None, None] * sigma_inf
+    gtau = sigma_tau.real
+    sim_path = tmp_path / "sim.h5"
+    with h5py.File(sim_path, "w") as f:
+        f["iter"] = 0
+        step = f.create_group("iter0")
+        step["Sigma1"] = sigma_inf[None, None]
+        step["Selfenergy/data"] = sigma_tau[:, None, None]
+        step["Selfenergy/mesh"] = tau
+        step["G_tau/data"] = gtau[:, None, None]
+        step["mu"] = 0.0
+
+    loaded, _ = load_checkpoint(sim_path, input_path, data_dir / "ir_grid/1e4.h5")
+    for actual, source in ((loaded.fock[0], sigma_inf),
+                           (loaded.sigma[:, 0], sigma_tau),
+                           (loaded.gtau[:, 0], gtau)):
+        rotated = u @ source @ u.conj().T
+        expected = np.stack((source, rotated, rotated.conj()), axis=-3)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-13)
+
+
 def test_mulliken(mbo):
     """Test Mulliken analysis functionality.
     Compute the occupation numbers of the orbitals and compare

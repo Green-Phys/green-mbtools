@@ -92,6 +92,19 @@ def test_wigner_seitz_fock_basis_congruence(gauge):
                                atol=1e-13)
 
 
+@pytest.mark.parametrize('interpolator,shape',
+                         [(interpolate, (1, 2, 2, 2)), (interpolate_tk_object, (1, 1, 2, 2, 2))],
+                         ids=['static', 'dynamic'])
+@pytest.mark.parametrize('centers', [np.zeros((1, 3)), np.zeros((3, 3)), np.zeros((2, 2)),
+                                    np.full((2, 3), np.nan)],
+                         ids=['too-few', 'too-many', 'wrong-dimension', 'nonfinite'])
+def test_wigner_seitz_rejects_invalid_centers(interpolator, shape, centers):
+    mesh = np.array([[0, 0, 0], [0.5, 0, 0]])
+    with pytest.raises(ValueError, match='centers'):
+        interpolator(np.zeros(shape), mesh, mesh, nk_list=[2, 1, 1], scheme='ws',
+                     lattice=np.eye(3), centers=centers)
+
+
 def test_dynamic_interpolation_uses_the_same_kernel():
     mesh = np.array([[0, 0, 0], [0.5, 0, 0]])
     target = np.array([[0.1, 0, 0], [0.3, 0, 0], [0.4, 0, 0]])
