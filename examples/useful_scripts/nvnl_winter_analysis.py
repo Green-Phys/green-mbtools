@@ -9,6 +9,60 @@ import numpy as np
 from ase.cell import Cell
 from pyscf.pbc import gto, dft
 from green_mbtools.pesto import mb, orth, winter, dyson
+from green_mbtools.version import require_input_version
+
+
+def _load_checkpoint(sim_path, input_path, ir_file, legacy_ir=False, *, iteration=-1, beta=None):
+    """Load the selected checkpoint iteration for spectral analysis."""
+
+    def read_matrix(dataset, ndim):
+        value = dataset[()]
+        if value.ndim == ndim + 1 and value.shape[-1] == 2 and value.dtype == np.float64:
+            return value.view(np.complex128)[..., 0]
+        return value
+
+    with h5py.File(sim_path, 'r') as f:
+        if iteration == -1:
+            iteration = int(f["iter"][()])
+        step = f[f"iter{iteration}"]
+        sigma_inf = read_matrix(step["Sigma1"], 4)
+        sigma_tau = read_matrix(step["Selfenergy/data"], 5)
+        gtau = read_matrix(step["G_tau/data"], 5) if "G_tau/data" in step else None
+        if beta is None:
+            mesh_source = "Selfenergy/mesh" if "Selfenergy/mesh" in step else "G_tau/mesh"
+            beta = step[mesh_source][-1]
+        mu = step["mu"][()]
+
+    with h5py.File(input_path, 'r') as f:
+        require_input_version(f.attrs.get("__green_version__"))
+        overlap = read_matrix(f["HF/S-k"], 4)
+        core = read_matrix(f["HF/H-k"], 4)
+        symmetry = f["symmetry/k"]
+        mesh = symmetry["mesh_scaled"][()]
+        nk_list = symmetry["nk_list"][()] if "nk_list" in symmetry else None
+        ibz2bz = symmetry["ibz2bz"][()]
+        bz2ibz = symmetry["bz2ibz"][()]
+        conjugate = symmetry["tr_conj"][()]
+        rotation = symmetry["k_sym_transform_ao"][()] if "k_sym_transform_ao" in symmetry else None
+
+    def full_bz(matrix, axis):
+        # The same symmetry rotations apply to both ordinary and spinor
+        # matrices. Keep the stored representation in its original basis.
+        if rotation is not None and matrix.shape[axis] == len(ibz2bz):
+            return mb.to_full_bz(matrix, conjugate, ibz2bz, bz2ibz, axis, rotation)
+        if matrix.shape[axis] == len(bz2ibz):
+            return matrix
+        if rotation is None:
+            raise ValueError("Reduced k-point data require k_sym_transform_ao in input.h5")
+        raise ValueError("Checkpoint k-point count matches neither the full nor reduced mesh")
+
+    fock = core + full_bz(sigma_inf, 1)
+    result = mb.MB_post(fock=fock, sigma=full_bz(sigma_tau, 2), mu=mu,
+                        gtau=full_bz(gtau, 2) if gtau is not None else None,
+                        S=np.broadcast_to(overlap, fock.shape), kmesh=mesh, beta=beta,
+                        ir_file=ir_file, legacy_ir=legacy_ir)
+    result.nk_list = nk_list
+    return result, iteration
 
 
 def main():
@@ -40,8 +94,8 @@ def main():
 
     if args.beta is not None and (not np.isfinite(args.beta) or args.beta <= 0):
         parser.error("--beta must be positive and finite")
-    mbo = mb.initialize_MB_post(args.sim, args.input, args.ir_file, args.legacy_ir,
-                                iteration=args.iter, beta=args.beta)
+    mbo, iteration = _load_checkpoint(args.sim, args.input, args.ir_file, args.legacy_ir,
+                                      iteration=args.iter, beta=args.beta)
     if mbo.sigma.shape != (mbo.ir.nts, *mbo.fock.shape):
         parser.error("Self-energy dimensions do not match the IR grid and full k mesh")
 
@@ -126,7 +180,7 @@ def main():
             f["kpath"] = kpath
             f["sp_points"] = sp_points
             f["sp_labels"] = np.asarray(labels, dtype=h5py.string_dtype("utf-8"))
-            f[f"iter{mbo.iteration}/mu"] = mbo.mu
+            f[f"iter{iteration}/mu"] = mbo.mu
             f["nevanlinna/freqs"] = freqs
             f["nevanlinna/dos"] = spectrum
             f["occs"] = occupations

@@ -213,8 +213,6 @@ def interpolate_G(
     Fk_int = interpolate(Fk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list)
     # FIXME Too memory demanding and too slow as well.
     if Sigma_tk is not None:
-        if Sigma_tk.shape[0] != ir.nts:
-            raise ValueError("Number of imaginary-time samples does not match the IR grid")
         print("Interpolating self-energy...")
         Sigma_tk_int = interpolate_tk_object(
             Sigma_tk, kmesh, kpts_inter, dim, hermi, debug, nk_list=nk_list

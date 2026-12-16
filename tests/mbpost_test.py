@@ -1,3 +1,6 @@
+from pathlib import Path
+from runpy import run_path
+
 from green_mbtools.pesto import dyson, mb, orth
 import numpy as np
 import pytest
@@ -109,7 +112,10 @@ def test_canonical_mo_transforms_use_the_correct_metric():
                                expected[None], atol=1e-13)
 
 
-def test_gw_self_energy_only_checkpoint(data_path, tmp_path):
+@pytest.mark.parametrize("packed_complex", [False, True])
+def test_gw_self_energy_only_checkpoint(data_path, tmp_path, packed_complex):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load_checkpoint = run_path(str(driver))["_load_checkpoint"]
     data_dir = pytest.test_data_dir
     sim = tmp_path / 'sim.h5'
     with h5py.File(data_dir + '/H2_GW/sim.h5') as source, h5py.File(sim, 'w') as output:
@@ -117,9 +123,15 @@ def test_gw_self_energy_only_checkpoint(data_path, tmp_path):
         step = f'iter{iteration}'
         source.copy(step, output)
         del output[f'{step}/G_tau']
-    loaded = mb.initialize_MB_post(sim, data_dir + '/H2_GW/input.h5',
-                                   data_dir + '/ir_grid/1e4.h5', iteration=iteration)
-    assert loaded.iteration == iteration
+        if packed_complex:
+            for name in ('Sigma1', 'Selfenergy/data'):
+                key = f'{step}/{name}'
+                matrix = output[key][()]
+                del output[key]
+                output[key] = np.stack((matrix.real, matrix.imag), axis=-1)
+    loaded, selected = load_checkpoint(sim, data_dir + '/H2_GW/input.h5',
+                                       data_dir + '/ir_grid/1e4.h5', iteration=iteration)
+    assert selected == iteration
     expected = dyson.solve_dyson(loaded.fock, loaded.S, loaded.sigma, loaded.mu, loaded.ir)
     np.testing.assert_allclose(loaded.gtau, expected)
 
