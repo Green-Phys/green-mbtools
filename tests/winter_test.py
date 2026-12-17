@@ -109,6 +109,19 @@ def test_ws_skew_images_match_exhaustive_search(dim):
     np.testing.assert_allclose(phases, np.array(expected).T, atol=1e-13, rtol=0)
 
 
+@pytest.mark.parametrize('interpolator', [interpolate, interpolate_tk_object])
+def test_wannier_accepts_list_coordinates(interpolator):
+    mesh = [[0, 0, 0], [1 / 3, 0, 0], [2 / 3, 0, 0]]
+    target = [[0, 0, 0], [0.25, 0, 0]]
+    source = np.exp(2j * np.pi * np.arange(3) / 3)[:, None, None]
+    expected = np.array([1, 1j])[:, None, None]
+    if interpolator is interpolate_tk_object:
+        source = source[None, None]
+        expected = expected[None, None]
+    result = interpolator(source, mesh, target, nk_list=[3, 1, 1])
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-13)
+
+
 def test_interpolation_scheme_names():
     mesh = np.zeros((1, 3))
     matrix = np.ones((1, 1, 1))

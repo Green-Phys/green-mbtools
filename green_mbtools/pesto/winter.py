@@ -108,6 +108,8 @@ def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
         result = wigner_seitz_interpolate(batches, kmesh, kpts_inter, nk_list,
                                           lattice, centers, dim=dim)
     elif scheme == 'wannier':
+        kmesh = np.asarray(kmesh)
+        kpts_inter = np.asarray(kpts_inter)
         if nk_list is None:
             if dim not in (2, 3):
                 raise ValueError('Supply nk_list for a mesh other than 2D or 3D')
