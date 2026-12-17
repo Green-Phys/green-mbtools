@@ -41,7 +41,6 @@ parser.add_argument("--input", type=str, default="input.h5", help="Input file us
 parser.add_argument("--out", type=str, default='fock_bands.h5', help="Name for output file (should be .h5 format).")
 parser.add_argument("--x2c", type=int, default=0, help="level of x2c approximation: 0=none, 1=sfx2c1e, 2=x2c1e.")
 parser.add_argument("--interpolation", choices=("wannier", "ws"), default="wannier",
-                    type=lambda scheme: "wannier" if scheme == "legacy" else scheme,
                     help="Rectangular Wannier interpolation (default) or orbital-center Wigner-Seitz interpolation")
 parser.add_argument("--gauge", choices=("lowdin", "cholesky"),
                     help="WS interpolation gauge (default: lowdin)")

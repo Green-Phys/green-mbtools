@@ -184,6 +184,117 @@ the function ``wannier_interpolation``.
    `examples/useful_scripts/nvnl_winter_analysis.py <https://github.com/Green-Phys/green-mbtools/tree/master/examples/useful_scripts/nvnl_winter_analysis.py>`_.
 
 
+Wigner–Seitz interpolation
+--------------------------
+
+Use ``scheme="ws"`` to choose lattice translations separately for each
+orbital pair. The default ``scheme="wannier"`` uses the same rectangular
+set of translations for all pairs. Both schemes interpolate in momentum
+space and preserve the spin and imaginary-time axes.
+
+For a real-space mesh vector :math:`R`, WS selects the supercell translations
+:math:`T` that minimize :math:`\|(R+T)A + c_j - c_i\|`. Here :math:`A`
+contains the lattice vectors as rows, :math:`c_i` and :math:`c_j` are Cartesian
+orbital centers, and :math:`T` is an integer multiple of the mesh size along
+each periodic axis. If several images are equally close, WS averages their
+phases. For a mesh with origin :math:`k_0`, the phase at a target point
+:math:`k` is
+
+.. math::
+
+   P_{ij}(k,R) = \frac{1}{|\mathcal{T}_{ij}(R)|}
+   \sum_{T \in \mathcal{T}_{ij}(R)}
+   e^{2\pi i [k\cdot(R+T) - k_0\cdot T]} .
+
+The set :math:`\mathcal{T}_{ij}(R)` contains the minimizing translations.
+The term involving :math:`k_0` preserves the source values on shifted meshes.
+
+Fock matrix and dynamic self-energy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run this example from the repository root with the bundled periodic
+:math:`\mathrm{H}_2` GW data. The input has a full :math:`3\times3\times3`
+mesh after symmetry expansion. Both meshes use fractional reciprocal
+coordinates. The first target is the source mesh's Gamma point.
+
+.. code-block:: python
+
+   from pathlib import Path
+
+   import h5py
+   import numpy as np
+   from pyscf.pbc import gto
+   from green_mbtools.pesto import mb, winter
+
+   data = Path("tests/test_data")
+   inp = data / "H2_GW/input.h5"
+   obj = mb.initialize_MB_post(data / "H2_GW/sim.h5", inp, data / "ir_grid/1e4.h5")
+   with h5py.File(inp) as f:
+       cell = gto.loads(f["Cell"][()])
+
+   atoms = [label[0] for label in cell.ao_labels(fmt=False)]
+   ws = dict(scheme="ws", nk_list=(3, 3, 3), dim=cell.dimension,
+             lattice=cell.lattice_vectors(), centers=cell.atom_coords()[atoms])
+   targets = np.array([[0., 0., 0.], [0.125, 0., 0.]])
+   fock = winter.interpolate(obj.fock, obj.kmesh, targets, **ws)
+   sigma = winter.interpolate_tk_object(obj.sigma, obj.kmesh, targets, **ws)
+
+   np.testing.assert_allclose(fock[:, 0], obj.fock[:, 0], atol=1e-12, rtol=0)
+   np.testing.assert_allclose(sigma[:, :, 0], obj.sigma[:, :, 0], atol=1e-12, rtol=0)
+
+The target k-point axis is second in ``fock`` and third in ``sigma``.
+The checks verify recovery at Gamma. To assess accuracy between mesh
+points, compare with a direct calculation or a denser source mesh.
+
+.. note::
+
+   Supply one finite Cartesian center per orbital in the same units as
+   the lattice, in matrix order. For spinors ordered by spin block, repeat
+   the spatial centers for each block. Atomic positions approximate the
+   centers when orthogonalization mixes orbitals on different sites.
+   The first ``dim`` lattice directions are periodic, even when a mesh
+   dimension contains only one point.
+
+Command-line examples
+~~~~~~~~~~~~~~~~~~~~~
+
+The first command uses the bundled argon spinor input (``--x2c 2``) with
+mesh dimensions stored in ``symmetry/k/nk_list``. The mean-field script
+uses the Löwdin gauge by default in WS mode.
+
+The second command uses the periodic hydrogen data above. The spectral
+script ``nvnl_winter_analysis.py`` interpolates
+the Fock matrix and self-energy in the stored basis, solves the Dyson
+equation and performs Nevanlinna continuation. For AO input the spectral
+script evaluates the path overlap directly with PySCF.
+
+.. code-block:: bash
+
+   python examples/useful_scripts/wannier_fock.py \
+       --input tests/test_data/Ar_x2c/input_full_symm.h5 --x2c 2 \
+       --interpolation ws --bandpath G X --bandpts 4 --out ar_bands.h5
+
+   python examples/useful_scripts/nvnl_winter_analysis.py \
+       --input tests/test_data/H2_GW/input.h5 --sim tests/test_data/H2_GW/sim.h5 \
+       --ir_file tests/test_data/ir_grid/1e4.h5 --method gw --interpolation ws \
+       --bandpath G X --bandpts 4 --orth mo --mo_range 0 2 --out h2_spectrum.h5
+
+Both scripts default to ``--interpolation wannier``. In the spectral script,
+``--wannier 1`` (default) enables the selected scheme. Use ``--wannier 0``
+to keep the source mesh and ignore the scheme and band-path options.
+
+* ``--ir_file`` is required. Use ``--legacy-ir`` only for older IR grid files.
+* ``--beta`` now defaults to the last entry of ``Selfenergy/mesh`` or,
+  if absent, ``G_tau/mesh`` in the selected iteration. Pass ``--beta 100``
+  to reproduce the previous default when appropriate.
+* ``--method`` records ``gw``, ``gf2`` or ``seet`` as metadata in both
+  the orbital-resolved and traced HDF5 outputs.
+* ``--orth`` selects symmetric Löwdin (``sao``, default), canonical Löwdin
+  (``co``) or molecular orbitals (``mo``). For MOs, ``--mo_range`` uses a
+  zero-based, stop-exclusive slice. The default ``0 -1`` omits the last MO.
+* The deprecated ``--celltype`` is ignored. The input file supplies the geometry.
+
+
 Other useful scripts
 --------------------
 

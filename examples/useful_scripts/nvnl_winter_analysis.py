@@ -70,41 +70,49 @@ def _load_checkpoint(sim_path, input_path, ir_file, legacy_ir=False, *, iteratio
     return result, iteration
 
 
-def main():
+def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--x2c", type=int, choices=(0, 1, 2), default=0, help="Level of relativity")
-    parser.add_argument("--beta", type=float, help="Inverse temperature (default: saved simulation grid)")
+    parser.add_argument("--beta", type=float, help="Inverse temperature (default: last time in Selfenergy/mesh or G_tau/mesh)")
     parser.add_argument("--eta", type=float, default=0.001, help="Broadening")
-    parser.add_argument("--wannier", type=int, choices=(0, 1), default=1, help="Toggle Wannier interpolation")
+    parser.add_argument("--wannier", type=int, choices=(0, 1), default=1,
+                        help="1 (default) interpolates a band path using --interpolation. "
+                             "0 uses the source mesh and ignores --interpolation and path options.")
     parser.add_argument("--interpolation", choices=("wannier", "ws"), default="wannier",
-                        type=lambda scheme: "wannier" if scheme == "legacy" else scheme,
                         help="Rectangular Wannier interpolation (default) or Wigner-Seitz in the stored orbital gauge")
-    parser.add_argument("--celltype", type=str, default="cubic", help="Deprecated. Use the saved cell geometry.")
+    parser.add_argument("--celltype", type=str, default="cubic", help="Deprecated and ignored. Geometry comes from the saved cell.")
     parser.add_argument("--bandpath", nargs="+", default=["L", "G", "X", "K", "G"],
                         help="Compact ASE path or space-separated labels")
     parser.add_argument("--bandpts", type=int, default=50, help="Number of k-points used in the band path")
     parser.add_argument("--input", default="input.h5", help="Green mean-field input file")
     parser.add_argument("--sim", default="sim.h5", help="Green GW, GF2 or SEET simulation checkpoint")
     parser.add_argument("--method", choices=("gw", "gf2", "seet"),
-                        help="Record the calculation method in the output")
+                        help="Label both output files with the method (metadata only)")
     parser.add_argument("--iter", type=int, default=-1, help="Iteration for continuation (default: last)")
     parser.add_argument("--ir_file", required=True, help="HDF5 file containing the IR grid")
-    parser.add_argument("--legacy-ir", action="store_true", help="Read the legacy IR grid format")
+    parser.add_argument("--legacy-ir", action="store_true", help="Read an older IR grid format (independent of interpolation)")
     parser.add_argument("--out", type=Path, default=Path("winter_out.h5"), help="Output HDF5")
     parser.add_argument("--orth", choices=("sao", "co", "mo"), default="sao",
                         help="Symmetric Löwdin, canonical Löwdin, or canonical MOs")
     parser.add_argument("--mo_range", type=int, nargs=2, default=[0, -1],
-                        help="MO index slice for analytic continuation")
-    args = parser.parse_args()
+                        help="MO slice [start, stop) for --orth mo (default: 0 -1, excludes the last MO)")
+    args = parser.parse_args(argv)
 
     if args.beta is not None and (not np.isfinite(args.beta) or args.beta <= 0):
         parser.error("--beta must be positive and finite")
+    if not args.wannier:
+        args.interpolation = None
+    return parser, args
+
+
+def main():
+    parser, args = _parse_args()
     mbo, iteration = _load_checkpoint(args.sim, args.input, args.ir_file, args.legacy_ir,
                                       iteration=args.iter, beta=args.beta)
     if mbo.sigma.shape != (mbo.ir.nts, *mbo.fock.shape):
         parser.error("Self-energy dimensions do not match the IR grid and full k mesh")
 
-    if args.wannier:
+    if args.interpolation is not None:
         with h5py.File(args.input) as f:
             cell = gto.loads(f["Cell"][()])
             mesh_abs = f["symmetry/k/mesh"][()]
@@ -149,7 +157,7 @@ def main():
                 parser.error("Path overlap does not match the stored orbitals. Check --x2c.")
             overlap = np.broadcast_to(path_overlap, fock.shape)
         gtau = dyson.solve_dyson(fock, overlap, sigma, mbo.mu, mbo.ir)
-        print("Time required for Wannier interpolation:", time.time() - start)
+        print(f"Time required for {args.interpolation} interpolation:", time.time() - start)
     else:
         # With no interpolation the output indices refer to the source
         # mesh, which generally does not trace a high-symmetry path.

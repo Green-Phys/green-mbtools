@@ -1,6 +1,9 @@
+from itertools import product
+import tracemalloc
+
 import numpy as np
 from scipy.linalg import eigvalsh
-from green_mbtools.pesto import orth
+from green_mbtools.pesto import ft, orth, winter
 from green_mbtools.pesto.winter import interpolate, interpolate_tk_object
 import pytest
 
@@ -59,6 +62,60 @@ def test_wigner_seitz_interpolates_the_shorter_intersite_image(offset):
     actual = interpolate(hopping(mesh), mesh, target, nk_list=[4, 1, 1],
                          scheme='ws', lattice=lattice, centers=centers, dim=2)
     np.testing.assert_allclose(actual, hopping(target), rtol=0, atol=1e-13)
+
+
+def test_ws_anisotropic_mesh_averages_only_the_boundary_images():
+    # The former global bound produced 198,147 shifts per row here.
+    nk = np.array([256, 1, 1])
+    mesh = np.zeros((256, 3))
+    mesh[:, 0] = np.arange(256) / 256
+    target = np.array([[0.133, 0.2, -0.4], [0.25, 0, 0]])
+    source = np.cos(2 * np.pi * 128 * mesh[:, 0])[:, None, None]
+    # Include the dense inverse DFT in the budget. Leave an existing
+    # profiler untouched if the test runner already traces allocations.
+    measure = not tracemalloc.is_tracing()
+    if measure:
+        tracemalloc.start()
+    try:
+        actual = interpolate(source, mesh, target, scheme='ws', nk_list=nk,
+                             lattice=np.eye(3), centers=np.zeros((1, 3)))
+        if measure:
+            assert tracemalloc.get_traced_memory()[1] < 16 * 1024**2
+    finally:
+        if measure:
+            tracemalloc.stop()
+    expected = np.cos(2 * np.pi * 128 * target[:, 0])
+    np.testing.assert_allclose(actual[:, 0, 0], expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize('dim', [1, 2, 3])
+def test_ws_skew_images_match_exhaustive_search(dim):
+    # A length-one mesh axis can still require a nonzero supercell shift.
+    nk = np.array([8, 1, 1])
+    lattice = np.array([[1., 0.7, 0.], [0., 1., 0.], [0.1, 0.3, 1.]])
+    mesh = ft.construct_rmesh(*nk)
+    delta = np.array([0.25, 0., 0.5])
+    origin = np.array([0.03, 0.1, 0.2])
+    target = np.array([[0.12, 0.24, 0.36], [0.5, 0.1, 0.9]])
+    shifts = np.array(list(product(*([range(-6, 7)] * dim + [[0]] * (3 - dim))))) * nk
+    expected = []
+    for row in mesh:
+        distances = np.linalg.norm((row + delta + shifts) @ lattice, axis=1)
+        nearest = shifts[np.isclose(distances, distances.min(), rtol=0, atol=1e-10)]
+        exponent = target @ (row + nearest).T - origin @ nearest.T
+        expected.append(np.exp(2j * np.pi * exponent).mean(axis=1))
+    search = winter._WSImageSearch(nk[:, None] * lattice, dim)
+    phases = winter._ws_phases(target, origin, mesh, nk, (mesh + delta) @ lattice, search)
+    np.testing.assert_allclose(phases, np.array(expected).T, atol=1e-13, rtol=0)
+
+
+def test_interpolation_scheme_names():
+    mesh = np.zeros((1, 3))
+    matrix = np.ones((1, 1, 1))
+    np.testing.assert_array_equal(interpolate(matrix, mesh, mesh),
+                                  interpolate(matrix, mesh, mesh, scheme='wannier'))
+    with pytest.raises(ValueError, match='Unknown interpolation scheme'):
+        interpolate(matrix, mesh, mesh, scheme='legacy')
 
 
 @pytest.mark.parametrize('gauge', ['lowdin', 'cholesky'])

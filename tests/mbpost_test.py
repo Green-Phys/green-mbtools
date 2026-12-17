@@ -112,6 +112,44 @@ def test_canonical_mo_transforms_use_the_correct_metric():
                                expected[None], atol=1e-13)
 
 
+def test_spectral_cli_interpolation_and_grid_options():
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    parse = run_path(str(driver))["_parse_args"]
+    grid = ["--ir_file", "grid.h5"]
+    _, defaults = parse(grid)
+    assert defaults.interpolation == "wannier"
+    assert defaults.beta is None and defaults.orth == "sao"
+    _, ws = parse(grid + ["--interpolation", "ws", "--method", "gw", "--orth", "mo",
+                          "--beta", "80", "--legacy-ir", "--celltype", "fcc"])
+    assert ws.interpolation == "ws" and ws.legacy_ir
+    assert (ws.method, ws.orth, ws.beta) == ("gw", "mo", 80)
+    _, source = parse(grid + ["--wannier", "0", "--interpolation", "ws"])
+    assert source.interpolation is None
+    for invalid in ([], grid + ["--interpolation", "legacy"], grid + ["--beta", "0"]):
+        with pytest.raises(SystemExit) as error:
+            parse(invalid)
+        assert error.value.code == 2
+
+
+def test_spectral_checkpoint_beta_precedence(data_path, tmp_path):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load = run_path(str(driver))["_load_checkpoint"]
+    data = Path(pytest.test_data_dir)
+    sim = tmp_path / "sim.h5"
+    files = sim, data / "H2_GW/input.h5", data / "ir_grid/1e4.h5"
+    with h5py.File(data / "H2_GW/sim.h5") as source, h5py.File(sim, "w") as output:
+        step = f"iter{int(source['iter'][()])}"
+        source.copy("iter", output)
+        source.copy(step, output)
+        output[f"{step}/Selfenergy/mesh"][-1] = 80.
+        output[f"{step}/G_tau/mesh"][-1] = 90.
+    assert load(*files, beta=70.)[0].beta == 70.
+    assert load(*files)[0].beta == 80.
+    with h5py.File(sim, "a") as output:
+        del output[f"{step}/Selfenergy/mesh"]
+    assert load(*files)[0].beta == 90.
+
+
 @pytest.mark.parametrize("packed_complex", [False, True])
 def test_gw_self_energy_only_checkpoint(data_path, tmp_path, packed_complex):
     driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
