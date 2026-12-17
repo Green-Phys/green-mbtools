@@ -1,166 +1,256 @@
 import numpy as np
 
-from . import ft
-from . import dyson
+from . import dyson, ft
 
 
-# Only work for full_bz object
-def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None):
-    """Perform Wannier interpolation for static quantities
+def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None,
+                *, scheme='wannier', lattice=None, centers=None):
+    """Interpolate static matrices in k in the supplied orbital basis.
+
+    Use ``pesto.orth`` for metric transformations when required.
 
     Parameters
     ----------
-    obj_k : numpy.ndarray
-        input object on full Brillouin zone k-mesh, of shape (ns, nk, nao, nao)
-    kmesh : numpy.ndarray
-        original k-mesh (in scaled units)
-    kpts_inter : numpy.ndarray
-        k-points to interpolate on (in scaled units)
+    obj_k : array_like
+        Matrices of shape (ns, nk, norb, norb) or (nk, norb, norb).
+    kmesh : array_like, shape (nk, 3)
+        Full uniform source mesh in fractional reciprocal coordinates.
+    kpts_inter : array_like, shape (nk_target, 3)
+        Target points in fractional reciprocal coordinates.
     dim : int, optional
-        dimensionality of crystal (2D or 3D), used only when nk_list is not given
+        Number of periodic axes, starting with the first lattice vector.
+        Defaults to 3. Used for mesh inference in Wannier mode.
     hermi : bool, optional
-        set to True if the interpolated matrix Hermitian, by default False
+        Symmetrize each interpolated matrix with its adjoint. Default is False.
     debug : bool, optional
-        set to True if debug information needs to be printed, by default False
-    nk_list : array-like of 3 ints, optional
-        k-mesh dimensions [nkx, nky, nkz] read from params/nk_list in the HDF5
-        input file.  Takes precedence over `dim` when provided.
+        Print real-space diagnostics in Wannier mode or the Hermitization
+        error when using WS with ``hermi=True``.
+    nk_list : sequence of three ints, optional
+        Source mesh dimensions. Required for WS. Wannier mode infers a
+        square or cubic mesh if omitted.
+    scheme : {'wannier', 'ws'}, optional
+        Use rectangular translations (default) or shortest orbital-pair
+        images with equal weights for tied distances.
+    lattice : array_like, shape (3, 3), optional
+        Lattice vectors as rows. Required for WS.
+    centers : array_like, shape (norb, 3), optional
+        Cartesian centers in orbital order, in the same length units as
+        ``lattice``. Required for WS.
 
     Returns
     -------
     numpy.ndarray
-        Interpolated tensor
-
-    Raises
-    ------
-    ValueError
-        if `dim` other than 2 or 3 is specified and nk_list is not provided
+        Input shape with nk replaced by nk_target. The spin axis is
+        preserved when present.
     """
-    ns, Nk, nao = obj_k.shape[:3]
-    if nk_list is not None:
-        nkx, nky, nkz = nk_list
-        rmesh = ft.construct_rmesh(nkx, nky, nkz)
-        nk = nkx
-    elif dim == 3:
-        nk = int(np.cbrt(Nk))
-        rmesh = ft.construct_rmesh(nk, nk, nk)
-    elif dim == 2:
-        nk = int(np.sqrt(Nk))
-        rmesh = ft.construct_rmesh(nk, nk, 1)
-    else:
-        raise ValueError(
-            "Wannier interpolation only supports 3D and 2D systems."
-        )
-
-    fkr, frk = ft.compute_fourier_coefficients(kmesh, rmesh)
-    weights = [1] * kmesh.shape[0]
-    obj_i = np.array([ft.k_to_real(frk, obj_k[s], weights) for s in range(ns)])
-    if debug:
-        center = np.where(np.all(rmesh == (0., 0., 0.), axis=1))[0][0]
-        for i in range(nk):
-            print("obj_i[", i-nk//2, ", 0, 0] = ")
-            print(np.diag(obj_i[0, center - nk//2+i].real))
-
-    fkr_int, frk_int = ft.compute_fourier_coefficients(kpts_inter, rmesh)
-    obj_k_int = np.array([ft.real_to_k(fkr_int, obj_i[s]) for s in range(ns)])
-
-    if hermi:
-        error = 0.0
-        for s in range(ns):
-            for ik in range(kpts_inter.shape[0]):
-                obj = obj_k_int[s, ik]
-                obj_sym = 0.5 * (obj + obj.conj().T)
-                error = max(error, np.max(np.abs(obj_sym - obj)))
-                obj_k_int[s, ik] = obj_sym
-        print("The largest Hermitization error = ", error)
-
-    return obj_k_int
+    obj_k = np.asarray(obj_k)
+    if obj_k.ndim not in (3, 4):
+        raise ValueError('Expected static matrices. Use interpolate_tk_object for time-dependent data.')
+    spinless = obj_k.ndim == 3
+    batches = obj_k[None] if spinless else obj_k
+    result = _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                            scheme, lattice, centers)
+    return result[0] if spinless else result
 
 
-# Only work for full_bz object
-# TODO merge interpolate_tk_object and interpolate
-def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_list=None):
-    """Perform Wannier interpolation for dynamic quantities
+def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=False,
+                          nk_list=None, *, scheme='wannier', lattice=None, centers=None):
+    """Interpolate in k independently at each imaginary time and spin.
 
     Parameters
     ----------
-    obj_k : numpy.ndarray
-        input object on full Brillouin zone k-mesh, of shape (ntau, ns, nk, nao, nao)
-    kmesh : numpy.ndarray
-        original k-mesh (in scaled units)
-    kpts_inter : numpy.ndarray
-        k-points to interpolate on (in scaled units)
+    obj_tk : array_like, shape (nt, ns, nk, norb, norb)
+        Time-dependent matrices in the intended interpolation basis.
+    kmesh : array_like, shape (nk, 3)
+        Full uniform source mesh in fractional reciprocal coordinates.
+    kpts_inter : array_like, shape (nk_target, 3)
+        Target points in fractional reciprocal coordinates.
     dim : int, optional
-        dimensionality of crystal (2D or 3D), used only when nk_list is not given
+        Number of periodic axes, starting with the first lattice vector.
+        Defaults to 3. Used for mesh inference in Wannier mode.
     hermi : bool, optional
-        set to True if the interpolated matrix Hermitian, by default False
+        Symmetrize each interpolated matrix with its adjoint. Default is False.
     debug : bool, optional
-        set to True if debug information needs to be printed, by default False
-    nk_list : array-like of 3 ints, optional
-        k-mesh dimensions [nkx, nky, nkz] read from params/nk_list in the HDF5
-        input file.  Takes precedence over `dim` when provided.
+        Print real-space diagnostics in Wannier mode or the Hermitization
+        error when using WS with ``hermi=True``.
+    nk_list : sequence of three ints, optional
+        Source mesh dimensions. Required for WS. Wannier mode infers a
+        square or cubic mesh if omitted.
+    scheme : {'wannier', 'ws'}, optional
+        Use rectangular translations (default) or shortest orbital-pair
+        images with equal weights for tied distances.
+    lattice : array_like, shape (3, 3), optional
+        Lattice vectors as rows. Required for WS.
+    centers : array_like, shape (norb, 3), optional
+        Cartesian centers in orbital order, in the same length units as
+        ``lattice``. Required for WS.
 
     Returns
     -------
     numpy.ndarray
-        Interpolated tensor
-
-    Raises
-    ------
-    ValueError
-        if `dim` other than 2 or 3 is specified and nk_list is not provided
+        Matrices of shape (nt, ns, nk_target, norb, norb) with all time
+        samples and spin components in the original order.
     """
-    nts, ns, Nk, nao = obj_tk.shape[:4]
-    if nk_list is not None:
-        nkx, nky, nkz = nk_list
-        rmesh = ft.construct_rmesh(nkx, nky, nkz)
-    elif dim == 3:
-        nk = int(np.cbrt(Nk))
-        rmesh = ft.construct_rmesh(nk, nk, nk)
-    elif dim == 2:
-        nk = int(np.sqrt(Nk))
-        rmesh = ft.construct_rmesh(nk, nk, 1)
+    obj_tk = np.asarray(obj_tk)
+    nt, ns, nk, norb, _ = obj_tk.shape
+    # Batch spin inside time so all slices share one set of Fourier phases,
+    # then restore the axes in their original order.
+    batches = obj_tk.reshape(nt * ns, nk, norb, norb)
+    result = _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                            scheme, lattice, centers)
+    return result.reshape(nt, ns, len(kpts_inter), norb, norb)
+
+
+def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
+                   scheme, lattice, centers):
+    nk = batches.shape[1]
+    if scheme == 'ws':
+        result = wigner_seitz_interpolate(batches, kmesh, kpts_inter, nk_list,
+                                          lattice, centers, dim=dim)
+    elif scheme == 'wannier':
+        kmesh = np.asarray(kmesh)
+        kpts_inter = np.asarray(kpts_inter)
+        if nk_list is None:
+            if dim not in (2, 3):
+                raise ValueError('Supply nk_list for a mesh other than 2D or 3D')
+            width = int(np.cbrt(nk)) if dim == 3 else int(np.sqrt(nk))
+            nk_list = (width, width, width if dim == 3 else 1)
+        rmesh = ft.construct_rmesh(*nk_list)
+        _, frk = ft.compute_fourier_coefficients(kmesh, rmesh)
+        weights = np.ones(nk)
+        real = [ft.k_to_real(frk, block, weights) for block in batches]
+        if debug:
+            center = np.where(np.all(rmesh == 0, axis=1))[0][0]
+            for i in range(nk_list[0]):
+                print('obj_i[', i - nk_list[0] // 2, ', 0, 0] = ')
+                print(np.diag(real[0][center - nk_list[0] // 2 + i].real))
+        fkr_int, _ = ft.compute_fourier_coefficients(kpts_inter, rmesh)
+        result = np.array([ft.real_to_k(fkr_int, block) for block in real])
     else:
-        raise ValueError(
-            "Wannier interpolation only supports 3D and 2D systems."
-        )
-    fkr, frk = ft.compute_fourier_coefficients(kmesh, rmesh)
-    weights = [1]*kmesh.shape[0]
-    obj_ti = np.array(
-        [
-            ft.k_to_real(
-                frk, obj_tk[it, s],
-                weights
-            ) for it in range(nts) for s in range(ns)
-        ]
-    )
-
-    if debug:
-        center = np.where(np.all(rmesh == (0., 0., 0.), axis=1))[0][0]
-        for i in range(nk):
-            print("obj_i[", i - nk // 2, ", 0, 0] = ")
-            print(np.diag(obj_ti[0, center - nk // 2 + i].real))
-
-    fkr_int, frk_int = ft.compute_fourier_coefficients(kpts_inter, rmesh)
-    obj_tk_int = np.array(
-        [ft.real_to_k(fkr_int, obj_ti[its]) for its in range(nts * ns)]
-    )
+        raise ValueError(f'Unknown interpolation scheme: {scheme}')
 
     if hermi:
-        error = 0.0
-        for its in range(nts*ns):
-            for ik in range(kpts_inter.shape[0]):
-                obj = obj_tk_int[its, ik]
-                obj_sym = 0.5 * (obj + obj.conj().T)
-                error = max(error, np.max(np.abs(obj_sym - obj)))
-                obj_tk_int[its, ik] = obj_sym
-        print("The largest Hermitization error = ", error)
-    obj_tk_int = obj_tk_int.reshape(nts, ns, kpts_inter.shape[0], nao, nao)
-
-    return obj_tk_int
+        symmetrized = (result + result.swapaxes(-1, -2).conj()) / 2
+        if scheme == 'wannier' or debug:
+            print('The largest Hermitization error = ', np.max(np.abs(symmetrized - result)))
+        result = symmetrized
+    return result
 
 
-# Only work for full_bz object
+class _WSImageSearch:
+    """Reuse the periodic supercell factorization for every center pair."""
+
+    def __init__(self, supercell, dim):
+        # In QR coordinates each new integer fixes one more component of
+        # the distance. Visit long axes first (last column of R).
+        lengths = np.linalg.norm(supercell, axis=1)
+        self.tolerance = 1e-10 * lengths.max()
+        self.axes = np.argsort(lengths[:dim])
+        self.q, self.upper = np.linalg.qr(supercell[self.axes].T, mode='complete')
+
+    def _search(self, axis, rows, distance):
+        if axis < 0:
+            yield rows, distance
+            return
+        residual = self.projected[rows, axis]
+        for j in range(axis + 1, len(self.axes)):
+            residual += self.upper[axis, j] * self.shifts[rows, self.axes[j]]
+        spacing = self.upper[axis, axis]
+        nearest = np.rint(-residual / spacing).astype(int)
+        # Move outwards on either side of the nearest integer. Once a
+        # partial distance exceeds the row's radius it can only grow.
+        for direction in (1, -1):
+            step = 0 if direction == 1 else -1
+            while True:
+                candidate = nearest + step
+                length = np.hypot(distance, residual + spacing * candidate)
+                keep = length <= self.best[rows] + self.tolerance
+                if not keep.any():
+                    break
+                active = rows[keep]
+                self.shifts[active, self.axes[axis]] = candidate[keep]
+                yield from self._search(axis - 1, active, length[keep])
+                step += direction
+
+    def images(self, points):
+        """Yield shortest periodic shifts, including ties, one branch at a time."""
+        dim = len(self.axes)
+        self.projected = points @ self.q
+        self.shifts = np.zeros((len(points), 3), dtype=int)
+        self.best = np.full(len(points), np.inf)
+        rows = np.arange(len(points))
+        fixed = np.linalg.norm(self.projected[:, dim:], axis=1)
+        # The first descent gives each row a finite radius. Revisit the pruned
+        # tree with final minima so ties need no list of candidate translations.
+        for selected, lengths in self._search(dim - 1, rows, fixed):
+            self.best[selected] = np.minimum(self.best[selected], lengths)
+        for selected, _ in self._search(dim - 1, rows, fixed):
+            yield selected, self.shifts[selected]
+
+
+def _ws_phases(kpts, origin, rmesh, nk, points, search):
+    phases = np.zeros((len(kpts), len(rmesh)), dtype=complex)
+    counts = np.zeros(len(rmesh), dtype=int)
+    for rows, shifts in search.images(points):
+        # Remove the mesh-offset phase already present in the DFT coefficient.
+        translations = nk * shifts
+        exponent = kpts @ (rmesh[rows] + translations).T - origin @ translations.T
+        phases[:, rows] += np.exp(2j * np.pi * exponent)
+        counts[rows] += 1
+    phases /= counts
+    return phases
+
+
+def wigner_seitz_interpolate(obj_k, kmesh, kpts, nk_list, lattice, centers, dim=3):
+    """Interpolate a static full-mesh tensor using orbital-center distances.
+
+    The tensor has shape ``(spin, k, orbital, orbital)``. The k-points use
+    fractional reciprocal coordinates. The three lattice vectors are rows
+    of ``lattice``, and ``centers`` has shape ``(norb, 3)`` with finite
+    Cartesian coordinates in the same length units. Only the first
+    ``dim`` axes are periodic.
+    """
+    obj_k = np.asarray(obj_k)
+    kmesh, kpts, lattice, centers = (np.asarray(x, dtype=float)
+                                     for x in (kmesh, kpts, lattice, centers))
+    ns, _, nao, _ = obj_k.shape
+    if centers.shape != (nao, 3):
+        raise ValueError(f'WS centers must have shape {(nao, 3)}, got {centers.shape}')
+    if not np.isfinite(centers).all():
+        raise ValueError('WS centers must contain only finite Cartesian coordinates')
+
+    if lattice.shape != (3, 3) or not np.isfinite(lattice).all() or np.linalg.matrix_rank(lattice) < 3:
+        raise ValueError('WS requires three independent finite lattice vectors')
+    if nk_list is None:
+        raise ValueError('WS requires nk_list')
+    nk = np.asarray(nk_list, dtype=int)
+    if nk.shape != (3,) or (nk <= 0).any() or np.prod(nk) != len(kmesh):
+        raise ValueError('WS requires three positive nk_list entries matching the full mesh')
+    if dim not in (0, 1, 2, 3):
+        raise ValueError('WS requires between zero and three periodic axes')
+    origin = kmesh[0]
+    rmesh = ft.construct_rmesh(*nk)
+    inverse = np.exp(-2j * np.pi * rmesh @ kmesh.T) / len(kmesh)
+    coefficients = (inverse @ obj_k.reshape(ns, len(kmesh), -1)).reshape(obj_k.shape)
+    del inverse
+    positions, groups = np.unique(centers, axis=0, return_inverse=True)
+    search = _WSImageSearch(nk[:, None] * lattice, dim)
+    cartesian = rmesh @ lattice
+    blocks = [np.flatnonzero(groups == i) for i in range(len(positions))]
+    result = np.empty((ns, len(kpts), nao, nao), dtype=complex)
+
+    # All orbitals on a center share the same phase for a given partner
+    # center. In particular the two spinor components keep the same center.
+    for i, a in enumerate(blocks):
+        for j, b in enumerate(blocks):
+            points = cartesian + (positions[j] - positions[i])
+            phases = _ws_phases(kpts, origin, rmesh, nk, points, search)
+            block = coefficients[..., a[:, None], b]
+            interpolated = phases @ block.reshape(ns, len(rmesh), -1)
+            result[..., a[:, None], b] = interpolated.reshape(ns, len(kpts), len(a), len(b))
+    return result
+
+
 def interpolate_G(
     Fk, Sigma_tk, mu, Sk, kmesh, kpts_inter, ir, dim=3,
     hermi=False, debug=False, nk_list=None

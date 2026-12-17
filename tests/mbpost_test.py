@@ -1,4 +1,7 @@
-from green_mbtools.pesto import mb
+from pathlib import Path
+from runpy import run_path
+
+from green_mbtools.pesto import dyson, mb, orth, spectral
 import numpy as np
 import pytest
 import h5py
@@ -94,6 +97,126 @@ def test_to_full_bz(data_path):
     assert np.max(np.abs(Gk_ibz - Gr)) < 1e-10
 
     return
+
+
+def test_canonical_mo_transforms_use_the_correct_metric():
+    overlap = np.array([[[[1.2, 0.1j], [-0.1j, 0.8]]]])
+    fock = np.array([[[[-0.5, 0.15], [0.15, 0.7]]]], dtype=complex)
+    energy, coefficients = spectral.compute_mo(fock, overlap)
+    np.testing.assert_allclose(orth.congruence(overlap, coefficients), np.eye(2)[None, None], atol=1e-13)
+    np.testing.assert_allclose(orth.mo_orth(fock, overlap, coefficients),
+                               energy[..., None] * np.eye(2), atol=1e-13)
+    green = np.linalg.inv((0.3 + 0.2j) * overlap - fock)[None]
+    expected = (1 / (0.3 + 0.2j - energy))[..., None] * np.eye(2)
+    np.testing.assert_allclose(orth.mo_orth(green, overlap, coefficients, type='g'),
+                               expected[None], atol=1e-13)
+
+
+def test_spectral_cli_interpolation_and_grid_options():
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    parse = run_path(str(driver))["_parse_args"]
+    grid = ["--ir_file", "grid.h5"]
+    _, defaults = parse(grid)
+    assert defaults.interpolation == "wannier"
+    assert defaults.beta is None and defaults.orth == "sao"
+    _, ws = parse(grid + ["--interpolation", "ws", "--method", "gw", "--orth", "mo",
+                          "--beta", "80", "--legacy-ir", "--celltype", "fcc"])
+    assert ws.interpolation == "ws" and ws.legacy_ir
+    assert (ws.method, ws.orth, ws.beta) == ("gw", "mo", 80)
+    _, source = parse(grid + ["--wannier", "0", "--interpolation", "ws"])
+    assert source.interpolation is None
+    for invalid in ([], grid + ["--interpolation", "legacy"], grid + ["--beta", "0"]):
+        with pytest.raises(SystemExit) as error:
+            parse(invalid)
+        assert error.value.code == 2
+
+
+def test_spectral_checkpoint_beta_precedence(data_path, tmp_path):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load = run_path(str(driver))["_load_checkpoint"]
+    data = Path(pytest.test_data_dir)
+    sim = tmp_path / "sim.h5"
+    files = sim, data / "H2_GW/input.h5", data / "ir_grid/1e4.h5"
+    with h5py.File(data / "H2_GW/sim.h5") as source, h5py.File(sim, "w") as output:
+        step = f"iter{int(source['iter'][()])}"
+        source.copy("iter", output)
+        source.copy(step, output)
+        output[f"{step}/Selfenergy/mesh"][-1] = 80.
+        output[f"{step}/G_tau/mesh"][-1] = 90.
+    assert load(*files, beta=70.)[0].beta == 70.
+    assert load(*files)[0].beta == 80.
+    with h5py.File(sim, "a") as output:
+        del output[f"{step}/Selfenergy/mesh"]
+    assert load(*files)[0].beta == 90.
+
+
+@pytest.mark.parametrize("packed_complex", [False, True])
+def test_gw_self_energy_only_checkpoint(data_path, tmp_path, packed_complex):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load_checkpoint = run_path(str(driver))["_load_checkpoint"]
+    data_dir = pytest.test_data_dir
+    sim = tmp_path / 'sim.h5'
+    with h5py.File(data_dir + '/H2_GW/sim.h5') as source, h5py.File(sim, 'w') as output:
+        iteration = int(source['iter'][()])
+        step = f'iter{iteration}'
+        source.copy(step, output)
+        del output[f'{step}/G_tau']
+        if packed_complex:
+            for name in ('Sigma1', 'Selfenergy/data'):
+                key = f'{step}/{name}'
+                matrix = output[key][()]
+                del output[key]
+                output[key] = np.stack((matrix.real, matrix.imag), axis=-1)
+    loaded, selected = load_checkpoint(sim, data_dir + '/H2_GW/input.h5',
+                                       data_dir + '/ir_grid/1e4.h5', iteration=iteration)
+    assert selected == iteration
+    expected = dyson.solve_dyson(loaded.fock, loaded.S, loaded.sigma, loaded.mu, loaded.ir)
+    np.testing.assert_allclose(loaded.gtau, expected)
+
+
+def test_spectral_checkpoint_expands_complex_time_reversal_rotations(data_path, tmp_path):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    load_checkpoint = run_path(str(driver))["_load_checkpoint"]
+    data_dir = Path(pytest.test_data_dir)
+    with h5py.File(data_dir / "H2_GW/sim.h5") as fixture:
+        iteration = int(fixture["iter"][()])
+        tau = fixture[f"iter{iteration}/Selfenergy/mesh"][()]
+
+    identity = np.eye(2, dtype=complex)
+    u = np.diag([1, 1j])
+    rotations = np.stack((identity, u, u))
+    input_path = tmp_path / "input.h5"
+    with h5py.File(input_path, "w") as f:
+        f.attrs["__green_version__"] = "1.1.0"
+        f["HF/S-k"] = np.broadcast_to(identity, (1, 3, 2, 2))
+        f["HF/H-k"] = np.zeros((1, 3, 2, 2), dtype=complex)
+        symmetry = f.create_group("symmetry/k")
+        symmetry["mesh_scaled"] = [[0, 0, 0], [1 / 3, 0, 0], [-1 / 3, 0, 0]]
+        symmetry["ibz2bz"] = [0]
+        symmetry["bz2ibz"] = [0, 0, 0]
+        symmetry["tr_conj"] = [0, 0, 1]
+        symmetry["k_sym_transform_ao"] = rotations
+
+    sigma_inf = np.array([[2, 1 + 2j], [1 - 2j, -1]])
+    sigma_tau = np.linspace(0.1, 0.9, len(tau))[:, None, None] * sigma_inf
+    gtau = sigma_tau.real
+    sim_path = tmp_path / "sim.h5"
+    with h5py.File(sim_path, "w") as f:
+        f["iter"] = 0
+        step = f.create_group("iter0")
+        step["Sigma1"] = sigma_inf[None, None]
+        step["Selfenergy/data"] = sigma_tau[:, None, None]
+        step["Selfenergy/mesh"] = tau
+        step["G_tau/data"] = gtau[:, None, None]
+        step["mu"] = 0.0
+
+    loaded, _ = load_checkpoint(sim_path, input_path, data_dir / "ir_grid/1e4.h5")
+    for actual, source in ((loaded.fock[0], sigma_inf),
+                           (loaded.sigma[:, 0], sigma_tau),
+                           (loaded.gtau[:, 0], gtau)):
+        rotated = u @ source @ u.conj().T
+        expected = np.stack((source, rotated, rotated.conj()), axis=-3)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-13)
 
 
 def test_mulliken(mbo):
