@@ -94,8 +94,8 @@ def _parse_args(argv=None):
     parser.add_argument("--out", type=Path, default=Path("winter_out.h5"), help="Output HDF5")
     parser.add_argument("--orth", choices=("sao", "co", "mo"), default="sao",
                         help="Symmetric Löwdin, canonical Löwdin, or canonical MOs")
-    parser.add_argument("--mo_range", type=int, nargs=2, default=[0, -1],
-                        help="MO slice [start, stop) for --orth mo (default: 0 -1, excludes the last MO)")
+    parser.add_argument("--mo_range", type=int, nargs=2, metavar=("START", "STOP"), default=(0, None),
+                        help="Zero-based MO slice [START, STOP) for --orth mo (default: all orbitals)")
     args = parser.parse_args(argv)
 
     if args.beta is not None and (not np.isfinite(args.beta) or args.beta <= 0):

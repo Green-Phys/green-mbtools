@@ -277,7 +277,7 @@ script evaluates the path overlap directly with PySCF.
    python examples/useful_scripts/nvnl_winter_analysis.py \
        --input tests/test_data/H2_GW/input.h5 --sim tests/test_data/H2_GW/sim.h5 \
        --ir_file tests/test_data/ir_grid/1e4.h5 --method gw --interpolation ws \
-       --bandpath G X --bandpts 4 --orth mo --mo_range 0 2 --out h2_spectrum.h5
+       --bandpath G X --bandpts 4 --orth mo --out h2_spectrum.h5
 
 Both scripts default to ``--interpolation wannier``. In the spectral script,
 ``--wannier 1`` (default) enables the selected scheme. Use ``--wannier 0``
@@ -290,8 +290,10 @@ to keep the source mesh and ignore the scheme and band-path options.
 * ``--method`` records ``gw``, ``gf2`` or ``seet`` as metadata in both
   the orbital-resolved and traced HDF5 outputs.
 * ``--orth`` selects symmetric Löwdin (``sao``, default), canonical Löwdin
-  (``co``) or molecular orbitals (``mo``). For MOs, ``--mo_range`` uses a
-  zero-based, stop-exclusive slice. The default ``0 -1`` omits the last MO.
+  (``co``) or molecular orbitals (``mo``). With ``--orth mo``, continuation
+  includes all orbitals by default. Use ``--mo_range START STOP`` for a
+  zero-based, stop-exclusive slice. For example, ``--mo_range 0 -1`` omits
+  the last MO.
 * The deprecated ``--celltype`` is ignored. The input file supplies the geometry.
 
 

@@ -131,6 +131,31 @@ def test_spectral_cli_interpolation_and_grid_options():
         assert error.value.code == 2
 
 
+@pytest.mark.parametrize("options, selection", [
+    ([], slice(None)),
+    (["--mo_range", "0", "-1"], slice(0, -1)),
+    (["--mo_range", "1", "2"], slice(1, 2)),
+])
+def test_spectral_mo_selection(data_path, tmp_path, monkeypatch, options, selection):
+    driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
+    data = Path(pytest.test_data_dir)
+    output = tmp_path / "spectrum.h5"
+    monkeypatch.setattr("sys.argv", [
+        str(driver), "--input", str(data / "H2_GW/input.h5"), "--sim", str(data / "H2_GW/sim.h5"),
+        "--ir_file", str(data / "ir_grid/1e4.h5"), "--wannier", "0", "--orth", "mo",
+        "--out", str(output), *options,
+    ])
+
+    # Return the occupations of the orbitals passed to continuation.
+    def occupations(self, gtau_orth, **kwargs):
+        return np.array([0.]), -gtau_orth[-1:]
+
+    monkeypatch.setattr(mb.MB_post, "AC_nevanlinna", occupations)
+    run_path(str(driver), run_name="__main__")
+    with h5py.File(output) as f:
+        np.testing.assert_array_equal(f["nevanlinna/dos"][0], f["occs"][()][..., selection])
+
+
 def test_spectral_checkpoint_beta_precedence(data_path, tmp_path):
     driver = Path(__file__).resolve().parents[1] / "examples/useful_scripts/nvnl_winter_analysis.py"
     load = run_path(str(driver))["_load_checkpoint"]
