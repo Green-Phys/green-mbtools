@@ -42,6 +42,14 @@ def interpolate(obj_k, kmesh, kpts_inter, dim=3, hermi=False, debug=False, nk_li
     numpy.ndarray
         Input shape with nk replaced by nk_target. The spin axis is
         preserved when present.
+
+    Raises
+    ------
+    ValueError
+        If ``obj_k`` has fewer than three or more than four dimensions,
+        or if ``scheme`` is unknown. Wannier interpolation requires
+        ``dim`` to be 2 or 3 when ``nk_list`` is omitted. WS interpolation
+        rejects invalid mesh dimensions, lattice vectors or orbital centers.
     """
     obj_k = np.asarray(obj_k)
     if obj_k.ndim not in (3, 4):
@@ -90,6 +98,14 @@ def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=F
     numpy.ndarray
         Matrices of shape (nt, ns, nk_target, norb, norb) with all time
         samples and spin components in the original order.
+
+    Raises
+    ------
+    ValueError
+        If ``obj_tk`` does not have five dimensions or ``scheme`` is unknown.
+        Wannier interpolation requires ``dim`` to be 2 or 3 when ``nk_list``
+        is omitted. WS interpolation rejects invalid mesh dimensions,
+        lattice vectors or orbital centers.
     """
     obj_tk = np.asarray(obj_tk)
     nt, ns, nk, norb, _ = obj_tk.shape
@@ -103,6 +119,52 @@ def interpolate_tk_object(obj_tk, kmesh, kpts_inter, dim=3, hermi=False, debug=F
 
 def _interpolate_k(batches, kmesh, kpts_inter, dim, hermi, debug, nk_list,
                    scheme, lattice, centers):
+    """Interpolate the k axis using Fourier phases shared across batches.
+
+    Each batch represents one spin channel for static input or one
+    time and spin pair for dynamic input. The caller restores the
+    original leading axes after interpolation.
+
+    Parameters
+    ----------
+    batches : numpy.ndarray, shape (nbatch, nk, norb, norb)
+        Orbital matrices in the chosen interpolation basis.
+    kmesh : array_like, shape (nk, 3)
+        Full uniform source mesh in fractional reciprocal coordinates.
+    kpts_inter : array_like, shape (nk_target, 3)
+        Target points in fractional reciprocal coordinates.
+    dim : int
+        Number of periodic lattice directions for WS, or dimensionality
+        for Wannier mesh inference.
+    hermi : bool
+        Average each output matrix with its adjoint.
+    debug : bool
+        Print real-space diagnostics for Wannier interpolation or the
+        Hermitization error for WS when ``hermi`` is true.
+    nk_list : sequence of three ints or None
+        Source mesh dimensions. Only Wannier interpolation can infer
+        these from a square or cubic mesh.
+    scheme : {'wannier', 'ws'}
+        Use rectangular translations for all orbital pairs or average
+        the phases of the shortest periodic images for each pair.
+    lattice : array_like, shape (3, 3) or None
+        Lattice vectors as rows. Used only for WS.
+    centers : array_like, shape (norb, 3) or None
+        Cartesian orbital centers in the same units as the lattice.
+        Used only for WS.
+
+    Returns
+    -------
+    numpy.ndarray
+        Matrices of shape (nbatch, nk_target, norb, norb) in batch order.
+
+    Raises
+    ------
+    ValueError
+        If the scheme is unknown, Wannier mesh inference is requested
+        outside two or three dimensions, or WS receives invalid mesh
+        dimensions, lattice vectors or orbital centers.
+    """
     nk = batches.shape[1]
     if scheme == 'ws':
         result = wigner_seitz_interpolate(batches, kmesh, kpts_inter, nk_list,

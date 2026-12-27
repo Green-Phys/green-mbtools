@@ -255,9 +255,29 @@ def congruence(matrix, transform):
 
 
 def symmetric_factors(overlap, thr=None):
-    """Return the symmetric metric factors (S^-1/2, S^1/2).
+    """Compute both symmetric Löwdin factors of the overlap matrix.
 
-    If thr is given, both factors vanish on columns with lower eigenvalues.
+    Parameters
+    ----------
+    overlap : array_like, shape (..., norb, norb)
+        Hermitian overlap matrix :math:`S` or a batch of such matrices.
+    thr : float or None, optional
+        Both factors vanish on eigenvectors with eigenvalues below
+        this threshold. By default all eigenvalues are retained.
+        Retained eigenvalues must be positive.
+
+    Returns
+    -------
+    inverse_root : numpy.ndarray
+        Inverse square root :math:`S^{-1/2}` on the retained subspace.
+    root : numpy.ndarray
+        Square root :math:`S^{1/2}` on the same subspace. Both matrices
+        have the same shape as the input, including any batch axes.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        If the eigendecomposition fails to converge.
     """
     values, vectors = np.linalg.eigh(overlap)
     if thr is None:
@@ -274,7 +294,31 @@ def symmetric_factors(overlap, thr=None):
 
 
 def metric_factor(overlap, gauge='lowdin'):
-    """Return R for S = R† R in the selected full-rank orbital gauge."""
+    r"""Compute a single factor :math:`R` satisfying :math:`S = R^\dagger R`.
+
+    Parameters
+    ----------
+    overlap : array_like, shape (..., norb, norb)
+        Hermitian positive-definite overlap matrix :math:`S` or a batch
+        of such matrices.
+    gauge : {'lowdin', 'cholesky'}, optional
+        Choose the symmetric Löwdin square root (default) or the
+        upper-triangular Cholesky factor.
+
+    Returns
+    -------
+    numpy.ndarray
+        Metric factor with the same shape as the input. For both the
+        Löwdin factor and its inverse, use :func:`symmetric_factors`.
+
+    Raises
+    ------
+    ValueError
+        If the orbital gauge is unknown.
+    numpy.linalg.LinAlgError
+        If the eigendecomposition fails to converge or the Cholesky
+        factorization fails because the overlap is not positive definite.
+    """
     if gauge == 'lowdin':
         return symmetric_factors(overlap)[1]
     if gauge == 'cholesky':
