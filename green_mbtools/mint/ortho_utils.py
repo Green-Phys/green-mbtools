@@ -149,9 +149,18 @@ _FNO_OCC_THRESHOLDS = (1e-7, 5e-7, 1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4, 1e-3, 5e-
 _FNO_PCT_THRESHOLDS = (0.75, 0.90, 0.95, 0.99, 0.995, 0.999, 0.9995)
 
 
-def fno_per_k(Sk, dmk):
+def _check_nocc(nocc, n):
+    if nocc is None or not (0 < nocc < n):
+        raise ValueError(f"fno/fvno: invalid number of occupied orbitals nocc={nocc} for {n} orbitals.")
+
+
+def fno_per_k(Sk, dmk, nocc):
     '''
     Frozen-natural-orbital transformation for a single k-point.
+
+    ``nocc`` is the number of doubly occupied orbitals of the cell (the same at
+    every k-point); it only splits the natural occupations into occupied and
+    virtual for the truncation summary.
 
     Returns
     -------
@@ -161,19 +170,49 @@ def fno_per_k(Sk, dmk):
         Virtual natural occupations sorted in descending order, used for the
         truncation summary built in ``_build_X_ibz``.
     '''
+    _check_nocc(nocc, Sk.shape[0])
     s_ev, s_eb = np.linalg.eigh(Sk)
     S_half = (s_eb * np.sqrt(s_ev)) @ s_eb.conj().T
     S_inv_half = (s_eb / np.sqrt(s_ev)) @ s_eb.conj().T
     M = S_half @ dmk @ S_half
     M = 0.5 * (M + M.conj().T)
     nat_occ, Ck = np.linalg.eigh(M)
-    nocc = int(nat_occ.sum().round() / 2)
     idx = np.argsort(nat_occ)[::-1]
     nat_occ, Ck = nat_occ[idx], Ck[:, idx]
     nat_occ_vir = nat_occ[nocc:]
 
     Ck_NO = (S_inv_half @ Ck).astype(np.complex128)
     return Ck_NO.conj().T, Sk @ Ck_NO, nat_occ_vir
+
+
+def fvno_per_k(Sk, dmk, Fk, nocc):
+    '''
+    Frozen-virtual-natural-orbital transformation for a single k-point.
+
+    Occupied orbitals are the ``nocc`` lowest canonical HF MOs (eigenvectors of
+    ``F C = S C e``); only the virtual block of the correlated density, projected
+    on the HF virtual space, ``D_vv = C_v^dagger S dm S C_v``, is diagonalized.
+    Virtual natural orbitals are sorted by decreasing occupation, so the least
+    occupied come last. ``nocc`` is the same at every k-point.
+
+    Returns
+    -------
+    X, X_inv : ndarray
+        Transformation in the ``X Z X^dagger`` convention (``X = C^dagger``, ``X_inv = S C``).
+    nat_occ_vir : ndarray
+        Virtual natural occupations sorted in descending order, used for the
+        truncation summary built in ``_build_X_ibz``.
+    '''
+    _check_nocc(nocc, Sk.shape[0])
+    _, C = LA.eigh(Fk, Sk)                       # canonical HF MOs, C^dagger S C = I
+    C_occ, C_vir = C[:, :nocc], C[:, nocc:]
+    D_vv = C_vir.conj().T @ Sk @ dmk @ Sk @ C_vir
+    D_vv = 0.5 * (D_vv + D_vv.conj().T)
+    nat_occ_vir, U = np.linalg.eigh(D_vv)
+    idx = np.argsort(nat_occ_vir)[::-1]
+    nat_occ_vir, U = nat_occ_vir[idx], U[:, idx]
+    C_new = np.hstack([C_occ, C_vir @ U]).astype(np.complex128)
+    return C_new.conj().T, Sk @ C_new, nat_occ_vir
 
 
 def _pct_occ_fno(nat_occ_vir, blocks, thresh):
@@ -249,7 +288,7 @@ def _realify(M):
 
 
 def _build_X_ibz(mode, S_ibz, F_ibz, dm_ibz, mo_coeff_ibz,
-                 tol_sing, tol_degen):
+                 tol_sing, tol_degen, nocc=None):
     '''
     Per-IBZ orthogonalization step shared by ``build_X_kspace`` and
     ``build_X_kspace_from_ao_reps``.
@@ -297,8 +336,11 @@ def _build_X_ibz(mode, S_ibz, F_ibz, dm_ibz, mo_coeff_ibz,
             x, x_inv = _natural_per_k_with_fock_tiebreak(
                 Sk, dmk, Fk, tol_degen=tol_degen
             )
-        elif mode == "fno":
-            x, x_inv, nat_occ_vir = fno_per_k(Sk, dmk)
+        elif mode in ("fno", "fvno"):
+            if mode == "fno":
+                x, x_inv, nat_occ_vir = fno_per_k(Sk, dmk, nocc)
+            else:
+                x, x_inv, nat_occ_vir = fvno_per_k(Sk, dmk, Fk, nocc)
             ndel_occ, ndel_pct = _fno_truncation_counts(nat_occ_vir)
             fno_ndel_occ.append(ndel_occ)
             fno_ndel_pct.append(ndel_pct)
@@ -306,12 +348,12 @@ def _build_X_ibz(mode, S_ibz, F_ibz, dm_ibz, mo_coeff_ibz,
         else:
             raise ValueError(
                 f"build_X_kspace: unknown mode {mode!r} "
-                "(expected 'lowdin', 'symmetric_lowdin', 'mo', 'natural' or 'fno')."
+                "(expected 'lowdin', 'symmetric_lowdin', 'mo', 'natural', 'fno' or 'fvno')."
             )
         X_per_irrep[i_ir] = np.asarray(x, dtype=np.complex128)
         Xinv_per_irrep[i_ir] = np.asarray(x_inv, dtype=np.complex128)
 
-    if mode == "fno":
+    if mode in ("fno", "fvno"):
         # The same number of orbitals must be kept at every k-point, so the
         # number that can safely be deleted is the minimum over k.
         _log_fno_summary(fno_nvir,
@@ -480,6 +522,7 @@ def build_X_kspace(
     F_ibz=None,
     dm_ibz=None,
     mo_coeff_ibz=None,
+    nocc=None,
     spinor=False,
     tol_sing=1e-9,
     tol_degen=1e-8,
@@ -514,6 +557,9 @@ def build_X_kspace(
         ``mode="natural"``.
     mo_coeff_ibz : (n_ibz, n, n_mo) ndarray, optional
         MO coefficients at IBZ. Preferred input for ``mode="mo"``.
+    nocc : int, optional
+        Number of doubly occupied orbitals of the cell, used at every k-point.
+        Required for ``mode`` in ``{"fno", "fvno"}``.
     spinor : bool, default False
         If True, use the double-group spinor representation
         (``get_spinor_representation``). Currently only supported with
@@ -543,9 +589,15 @@ def build_X_kspace(
         raise ValueError(
             "build_X_kspace: mode='mo' requires mo_coeff_ibz or F_ibz."
         )
-    if mode == "fno" and dm_ibz is None:
-          raise ValueError(
-            "build_X_kspace: mode='fno' requires dm_ibz."
+    if mode in ("fno", "fvno") and dm_ibz is None:
+        raise ValueError(
+            f"build_X_kspace: mode={mode!r} requires dm_ibz."
+        )
+    if mode in ("fno", "fvno") and nocc is None:
+        raise ValueError(f"build_X_kspace: mode={mode!r} requires nocc.")
+    if mode == "fvno" and F_ibz is None:
+        raise ValueError(
+            "build_X_kspace: mode='fvno' requires F_ibz (to build the canonical HF orbitals)."
         )
 
     ibz2bz = kstruct.ibz2bz
@@ -558,7 +610,7 @@ def build_X_kspace(
         )
 
     X_per_irrep, Xinv_per_irrep = _build_X_ibz(
-        mode, S_ibz, F_ibz, dm_ibz, mo_coeff_ibz, tol_sing, tol_degen
+        mode, S_ibz, F_ibz, dm_ibz, mo_coeff_ibz, tol_sing, tol_degen, nocc=nocc
     )
 
     return _propagate_X_to_star(

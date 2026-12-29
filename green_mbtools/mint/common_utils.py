@@ -414,7 +414,7 @@ def orthogonalize(mydf, orth, X_k, X_inv_k, F, T, hf_dm, S, sym_kstruct=None, my
     mydf
         Density-fitting object. Its ``kpts`` attribute is used by the
         ``"none"`` identity path.
-    orth : {"none", "lowdin", "symmetric_lowdin", "mo", "natural", "fno"}
+    orth : {"none", "lowdin", "symmetric_lowdin", "mo", "natural", "fno", "fvno"}
         Orthogonalization mode:
 
         - ``"none"``: preserve the AO basis.
@@ -437,6 +437,9 @@ def orthogonalize(mydf, orth, X_k, X_inv_k, F, T, hf_dm, S, sym_kstruct=None, my
           using the Fock matrix to resolve degenerate occupation subspaces.
         - ``"fno"``: frozen natural orbitals built from the correlated
           density matrix ``dm_fno`` (restricted only).
+        - ``"fvno"``: frozen virtual natural orbitals: canonical HF occupied
+          orbitals, and natural orbitals of the virtual block of ``dm_fno``
+          (restricted only).
     X_k, X_inv_k
         Initial transformation containers used by the ``"none"`` path.
     F, T, hf_dm, S : ndarray
@@ -521,13 +524,16 @@ def orthogonalize(mydf, orth, X_k, X_inv_k, F, T, hf_dm, S, sym_kstruct=None, my
         else:
             kw["dm_ibz"] = np.asarray(hf_dm)[0, ibz]               # (n_ibz, n, n)
             kw["F_ibz"] = np.asarray(F)[0, ibz]
-    elif orth == "fno":
+    elif orth in ("fno", "fvno"):
         if ns == 2:
-            raise ValueError("The fno orthogonalization is not yet implemented for UHF.")
+            raise ValueError(f"The {orth} orthogonalization is not yet implemented for UHF.")
         if dm_fno is None:
-            raise ValueError("orthogonalize: orth='fno' requires dm_fno (the correlated density matrix).")
+            raise ValueError(f"orthogonalize: orth={orth!r} requires dm_fno (the correlated density matrix).")
         kw["dm_ibz"] = np.asarray(dm_fno)[0, ibz]
         kw["F_ibz"] = np.asarray(F)[0, ibz]
+        if mycell.nelectron % 2 != 0:
+            raise ValueError(f"orthogonalize: orth={orth!r} needs an even number of electrons (RHF), got {mycell.nelectron}.")
+        kw["nocc"] = mycell.nelectron // 2
 
     kw["spinor"] = spinor
     X_k, X_inv_k = ortho_utils.build_X_kspace(
@@ -577,7 +583,7 @@ def add_common_params(parser):
     parser.add_argument("--output_path", type=str, default="input.h5", help="output file with initial data")
     parser.add_argument(
         "--orth", type=str, default="none",
-        choices=["none", "lowdin", "symmetric_lowdin", "mo", "natural", "fno", "0", "1"],
+        choices=["none", "lowdin", "symmetric_lowdin", "mo", "natural", "fno", "fvno", "0", "1"],
         help=(
             "Orbital basis for stored quantities: "
             "'none' = keep AO basis (legacy '0'); "
@@ -585,7 +591,9 @@ def add_common_params(parser):
             "'symmetric_lowdin' = Hermitian Löwdin S^{-1/2}; "
             "'mo' = canonical MOs from mean-field; "
             "'natural' = natural orbitals from mean-field density matrix; "
-            "'fno' = fno virtual orbitals (this orth requires input_fno and sim_fno file). RHF only."
+            "'fno' = natural orbitals of the correlated density; "
+            "'fvno' = canonical HF occupied orbitals + natural orbitals of the virtual block of the correlated density. "
+            "fno/fvno require --input_fno and --sim_fno, RHF only."
         ),
     )
     parser.add_argument("--beta", type=float, default=None, help="Emperical parameter for even-Gaussian auxiliary basis")

@@ -155,7 +155,7 @@ class pyscf_init:
                     "Use --nb_core_elec <element>,0 for every element to disable it."
                 )
             self.orb_reordering = list(range(2 * nao))
-        elif self.args.orth in ("mo", "natural", "fno"):
+        elif self.args.orth in ("mo", "natural", "fno", "fvno"):
             # Orbital bases sorted by energy/occupation: the core orbitals already come first,
             # so no reordering is needed.
             self.orb_reordering = list(range(nao))
@@ -369,7 +369,7 @@ class pyscf_pbc_init (pyscf_init):
         
         # Correlated density for FNO: only used to build X, hf_dm stays the mean-field density
         corr_dm = None
-        if self.args.orth == 'fno':
+        if self.args.orth in ('fno', 'fvno'):
             corr_dm = self.read_fno_density(nso, ortho_sym_kstruct)
 
         X_k, X_inv_k, S, F, T, hf_dm = comm.orthogonalize(
@@ -705,7 +705,7 @@ class pyscf_mol_init (pyscf_init):
             )
         # Correlated density for FNO: only used to build X, hf_dm stays the mean-field density
         corr_dm = None
-        if self.args.orth == 'fno':
+        if self.args.orth in ('fno', 'fvno'):
             corr_dm = self.read_fno_density(nso, self.kstruct)
 
         X_k, X_inv_k, S, F, T, hf_dm = comm.orthogonalize(mydf, self.args.orth, X_k, X_inv_k, F, T, hf_dm, S,
