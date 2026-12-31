@@ -199,6 +199,12 @@ def test_grid_to_100(tmp_path):
         # symmetry/k/nk must equal the full-BZ count, not the per-axis dim
         assert int(k["nk"][()]) == nk_full
         assert ao.shape[0] == len(k["bz2ibz"][()])
+        # synthesized per-axis mesh: [nkx, nky, nkz], prod == full-BZ count.
+        # H2_GW_legacy is a 3x3x3 mesh.
+        nk_list = k["nk_list"][()]
+        assert nk_list.shape == (3,)
+        assert int(np.prod(nk_list)) == nk_full
+        np.testing.assert_array_equal(nk_list, [3, 3, 3])
         # a sample star: full-BZ indices whose rep is ibz2bz[1]
         exp_star1 = np.sort(np.where(g_index == g_irlist[1])[0])
         np.testing.assert_array_equal(np.sort(k["stars"]["1"][()]), exp_star1)

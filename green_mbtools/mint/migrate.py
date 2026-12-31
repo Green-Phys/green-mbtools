@@ -129,6 +129,14 @@ def _grid_to_100(input_file, int_paths=()):
         k = f.require_group("symmetry/k")
         k["mesh"] = grid["k_mesh"][()]
         k["mesh_scaled"] = grid["k_mesh_scaled"][()]
+        # Per-axis k-mesh dimensions. Legacy 0.x inputs store only the full mesh,
+        # so synthesize nk_list = [nkx, nky, nkz] (count of unique fractional
+        # coordinates per axis). Consumers such as examples wannier_fock.py read
+        # symmetry/k/nk_list directly; native 1.1.0 inputs always write it.
+        _km_frac = grid["k_mesh_scaled"][()]
+        _wrapped = np.round((_km_frac - _km_frac[0]) % 1, 8) % 1
+        k["nk_list"] = np.asarray(
+            [len(np.unique(_axis)) for _axis in _wrapped.T], dtype=np.int64)
         k["bz2ibz"] = index
         k["ibz2bz"] = irlist
         k["tr_conj"] = conj.astype(np.int64)
