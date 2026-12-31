@@ -1,8 +1,8 @@
 """Bounded CCGDF covariance experiment with the builder's captured Cholesky gauge.
 
-Run only on GREEN_workstation in a fresh /data case directory. This builds the
-complete ordered-pair reference, saves every factor and metric factor, and
-compares all orbit reconstructions. It does not generate compressed archives.
+Use a fresh output directory with enough scratch space for every ordered-pair
+factor and metric. The cost of building the complete reference grows with the
+mesh and basis sizes.
 """
 
 import argparse
