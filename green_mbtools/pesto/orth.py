@@ -241,3 +241,106 @@ def transform_per_k(Z, X, X_inv):
             "is {}".format(np.max(Z - Z_restore))
         raise RuntimeError(error)
     return Z_X
+
+
+def adjoint(matrix):
+    """Conjugate transpose on the last two axes."""
+    return matrix.swapaxes(-1, -2).conj()
+
+
+def congruence(matrix, transform):
+    """Apply X† A X, broadcasting over any leading axes."""
+    transform = np.asarray(transform)
+    return adjoint(transform) @ matrix @ transform
+
+
+def symmetric_factors(overlap, thr=None):
+    """Compute both symmetric Löwdin factors of the overlap matrix.
+
+    Parameters
+    ----------
+    overlap : array_like, shape (..., norb, norb)
+        Hermitian overlap matrix :math:`S` or a batch of such matrices.
+    thr : float or None, optional
+        Both factors vanish on eigenvectors with eigenvalues below
+        this threshold. By default all eigenvalues are retained.
+        Retained eigenvalues must be positive.
+
+    Returns
+    -------
+    inverse_root : numpy.ndarray
+        Inverse square root :math:`S^{-1/2}` on the retained subspace.
+    root : numpy.ndarray
+        Square root :math:`S^{1/2}` on the same subspace. Both matrices
+        have the same shape as the input, including any batch axes.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        If the eigendecomposition fails to converge.
+    """
+    values, vectors = np.linalg.eigh(overlap)
+    if thr is None:
+        roots = np.sqrt(values)
+        inverse = 1 / roots
+    else:
+        roots = np.zeros_like(values)
+        inverse = np.zeros_like(values)
+        keep = values >= thr
+        roots[keep] = np.sqrt(values[keep])
+        inverse[keep] = 1 / roots[keep]
+    dual = adjoint(vectors)
+    return (vectors * inverse[..., None, :]) @ dual, (vectors * roots[..., None, :]) @ dual
+
+
+def metric_factor(overlap, gauge='lowdin'):
+    r"""Compute a single factor :math:`R` satisfying :math:`S = R^\dagger R`.
+
+    Parameters
+    ----------
+    overlap : array_like, shape (..., norb, norb)
+        Hermitian positive-definite overlap matrix :math:`S` or a batch
+        of such matrices.
+    gauge : {'lowdin', 'cholesky'}, optional
+        Choose the symmetric Löwdin square root (default) or the
+        upper-triangular Cholesky factor.
+
+    Returns
+    -------
+    numpy.ndarray
+        Metric factor with the same shape as the input. For both the
+        Löwdin factor and its inverse, use :func:`symmetric_factors`.
+
+    Raises
+    ------
+    ValueError
+        If the orbital gauge is unknown.
+    numpy.linalg.LinAlgError
+        If the eigendecomposition fails to converge or the Cholesky
+        factorization fails because the overlap is not positive definite.
+    """
+    if gauge == 'lowdin':
+        return symmetric_factors(overlap)[1]
+    if gauge == 'cholesky':
+        return adjoint(np.linalg.cholesky(overlap))
+    raise ValueError(f'Unknown orbital gauge: {gauge}')
+
+
+def orthogonalize_operator(matrix, factor):
+    """Apply R^-† F R^-1 using linear solves in the given orbital gauge."""
+    dual = adjoint(factor)
+    left = np.linalg.solve(dual, matrix)
+    return adjoint(np.linalg.solve(dual, adjoint(left)))
+
+
+def mo_orth(matrix, overlap, coefficients, type='f'):
+    """Transform a quantity into a canonical molecular orbital basis.
+
+    Covariant operators transform as C† F C. Green's functions and
+    densities transform with the dual S C in place of C.
+    """
+    if type == 'g':
+        coefficients = overlap @ coefficients if overlap is not None else coefficients
+    elif type != 'f':
+        raise ValueError("type must be 'f' (operator) or 'g' (Green's function or density)")
+    return congruence(matrix, coefficients)
